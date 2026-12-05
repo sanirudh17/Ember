@@ -13,6 +13,7 @@ import type {
   AgentSnapshot,
   ChangePreview,
   CliInstallStatus,
+  CommandHoldSnapshot,
   DiffLine,
   InstallResult,
   ManualSnapshot,
@@ -23,7 +24,7 @@ import type {
   UpdateProgress,
 } from "../types";
 
-type DemoState = "default" | "idle" | "manual" | "blocked" | "off" | "empty" | "error";
+type DemoState = "default" | "idle" | "manual" | "command" | "blocked" | "off" | "empty" | "error";
 type Handler = (snapshot: Snapshot) => void;
 
 const VERSION_LOG = 8;
@@ -176,6 +177,7 @@ interface World {
   agents: AgentSnapshot[];
   sessions: SessionSnapshot[];
   manual: ManualSnapshot;
+  command_holds: CommandHoldSnapshot[];
   battery: { present: boolean; percent: number | null; plugged_in: boolean; saver_on: boolean };
   lid: { present: boolean; held: boolean; held_secs: number; closed: boolean | null };
   engaged_secs: number;
@@ -242,6 +244,7 @@ function buildWorld(state: DemoState): World {
     agents: [],
     sessions: [],
     manual: { ...NO_MANUAL },
+    command_holds: [],
     battery: { present: true, percent: 87, plugged_in: true, saver_on: false },
     lid: { present: true, held: false, held_secs: 0, closed: null },
     engaged_secs: 0,
@@ -305,6 +308,35 @@ function buildWorld(state: DemoState): World {
       base.lid.held = true;
       base.lid.held_secs = 1212;
       base.engaged_secs = 1212;
+      break;
+    }
+    case "command": {
+      const nowU = Math.floor(Date.now() / 1000);
+      base.sessions = [claude];
+      const { working, total } = counts(base.sessions);
+      base.agents = buildAgents(
+        ["claude-code", "codex", "opencode", "pi"],
+        ["claude-code", "opencode"],
+        working,
+        total,
+        true,
+      );
+      base.command_holds = [
+        {
+          id: "ch_7a4b9c21",
+          label: "cargo test --release",
+          started_unix: nowU - 420,
+          ends_unix: nowU + 6780,
+          remaining_secs: 6780,
+          total_secs: 7200,
+          countdown: clock(6780),
+          pid: 18420,
+          connection_bound: true,
+        },
+      ];
+      base.lid.held = true;
+      base.lid.held_secs = 420;
+      base.engaged_secs = 420;
       break;
     }
     case "blocked": {
@@ -386,13 +418,16 @@ function buildSnapshot(world: World): Snapshot {
     }
   }
 
-  const want = manual.active || (world.settings.watching && working > 0);
+  const want =
+    manual.active || world.command_holds.length > 0 || (world.settings.watching && working > 0);
   const engaged = want && blocker === null;
 
   const reason = engaged
     ? manual.active
       ? "Manual hold"
-      : `${working} agent${working === 1 ? "" : "s"} working`
+      : world.command_holds.length > 0 && working === 0
+        ? `${world.command_holds.length} command hold${world.command_holds.length === 1 ? "" : "s"}`
+        : `${working} agent${working === 1 ? "" : "s"} working`
     : blocker_label ?? "Nothing to hold";
 
   const heldMinutes = Math.floor(world.lid.held_secs / 60);
@@ -422,7 +457,7 @@ function buildSnapshot(world: World): Snapshot {
     status_word: engaged ? "Awake" : blocker ? "Blocked" : "Idle",
     title: taskbarTitle(engaged, false, working),
     manual,
-    command_holds: [],
+    command_holds: world.command_holds.map((h) => ({ ...h })),
     battery: {
       present: world.battery.present,
       percent: world.battery.percent,
@@ -729,6 +764,13 @@ export function createMockBackend() {
         return undefined;
       }
 
+      case "end_command_hold": {
+        const id = String(args.id ?? "");
+        world.command_holds = world.command_holds.filter((h) => h.id !== id);
+        notify();
+        return undefined;
+      }
+
       case "release_lid_now":
       case "clear_lid_cap":
       case "refresh_agents":
@@ -823,8 +865,8 @@ export function createMockBackend() {
           bin_dir: "%LOCALAPPDATA%\\Ember\\bin",
           source_available: true,
           detail: mockCliInstalled
-            ? "Installed (v1.3.0). Open a new terminal to run `ember`."
-            : "Install the `ember` command for coding agents and scripts (per-user, no admin rights).",
+            ? "Installed (v1.3.0). Open a new terminal to run ember."
+            : "Install the ember command for coding agents and scripts (per-user, no admin rights).",
         };
         return cli;
       }

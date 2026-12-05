@@ -5,7 +5,7 @@
  */
 
 import { useState } from "react";
-import { Laptop, Radar } from "lucide-react";
+import { Laptop, Radar, Terminal } from "lucide-react";
 
 import { InterfaceIcon } from "../components/InterfaceIcon";
 import { AgentIcon } from "../components/AgentIcon";
@@ -95,12 +95,16 @@ function stateCopy(s: Snapshot): StateCopy {
         s.sessions.filter((x) => x.state === "working").map((x) => x.agent_name),
       ),
     ];
-    const sub =
+    const agentPart =
       names.length === 1
-        ? `${names[0]} is working.`
+        ? `${names[0]} is working`
         : names.length === 2
-          ? `${names[0]} and ${names[1]} are working.`
-          : `${names.slice(0, 2).join(", ")} and ${names.length - 2} more are working.`;
+          ? `${names[0]} and ${names[1]} are working`
+          : `${names.slice(0, 2).join(", ")} and ${names.length - 2} more are working`;
+    const sub =
+      s.command_holds.length > 0
+        ? `${agentPart}, plus ${plural(s.command_holds.length, "command hold", "command holds")}.`
+        : `${agentPart}.`;
     return { key: "agents", lines: ["Holding this PC", "awake."], sub };
   }
   if (s.engaged) {
@@ -233,6 +237,40 @@ export function HomePage({ onViewAgents }: { onViewAgents: () => void }) {
         </div>
       </div>
     </section>
+
+    {snapshot.command_holds.length > 0 && (
+      <section className="awake-sessions awake-commands" aria-label="Active command holds">
+        <div className="sechead">
+          <h2 className="h2">
+            Command holds <span className="count-label">{snapshot.command_holds.length} active</span>
+          </h2>
+        </div>
+        <div className="active-session-list">
+          {snapshot.command_holds.map((hold) => (
+            <div className="active-session" key={hold.id}>
+              <Terminal size={18} className="command-hold-icon" aria-hidden="true" />
+              <div>
+                <span>{hold.label}</span>
+                <small>
+                  {hold.id}
+                  {hold.pid ? ` · PID ${hold.pid}` : ""}
+                  {hold.connection_bound ? " · ember run" : ""}
+                </small>
+              </div>
+              <span className="active-session__time">{hold.countdown} left</span>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={busy}
+                onClick={() => run(() => api.endCommandHold(hold.id))}
+              >
+                End
+              </Button>
+            </div>
+          ))}
+        </div>
+      </section>
+    )}
 
     <section className="awake-sessions">
       <div className="sechead"><h2 className="h2">Sessions <span className="count-label">{sessions.length} open {"\u00b7"} {snapshot.agents_working} working</span></h2>

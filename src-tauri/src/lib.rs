@@ -97,6 +97,7 @@ pub fn run() {
             commands::start_manual_unlimited,
             commands::stop_manual,
             commands::extend_manual,
+            commands::end_command_hold,
             commands::set_paused,
             commands::pause_for,
             commands::release_lid_now,

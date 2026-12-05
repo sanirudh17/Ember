@@ -3,8 +3,8 @@
  * here rather than offered as a toggle.
  */
 
-import { type CSSProperties, useEffect, useState } from "react";
-import { Volume2 } from "lucide-react";
+import { type CSSProperties, useEffect, useRef, useState } from "react";
+import { Check, ChevronDown, Volume2 } from "lucide-react";
 
 import { Button, Segmented, Switch, type SegmentedOption } from "../components/ui";
 import { api } from "../lib/api";
@@ -78,6 +78,54 @@ export function SettingsPage() {
   const [cliBusy, setCliBusy] = useState<"install" | "repair" | "remove" | null>(null);
   const [cliError, setCliError] = useState<string | null>(null);
   const [cliJustInstalled, setCliJustInstalled] = useState(false);
+  const [presetMenuOpen, setPresetMenuOpen] = useState(false);
+  const [presetMenuUp, setPresetMenuUp] = useState(false);
+  const presetDropdownRef = useRef<HTMLDivElement | null>(null);
+
+  const togglePresetMenu = () => {
+    setPresetMenuOpen((open) => {
+      if (open) return false;
+      const el = presetDropdownRef.current;
+      if (el) {
+        const rect = el.getBoundingClientRect();
+        const container = el.closest(".content");
+        const bottomEdge = container
+          ? container.getBoundingClientRect().bottom
+          : window.innerHeight;
+        setPresetMenuUp(bottomEdge - rect.bottom < 320);
+      } else {
+        setPresetMenuUp(false);
+      }
+      return true;
+    });
+  };
+
+  useEffect(() => {
+    if (!presetMenuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (
+        presetDropdownRef.current &&
+        !presetDropdownRef.current.contains(event.target as Node)
+      ) {
+        setPresetMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setPresetMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [presetMenuOpen]);
+
+  const activePreset =
+    SOUND_PRESETS.find((p) => p.value === settings.notifications.sound_preset) ??
+    SOUND_PRESETS[0];
 
   useEffect(() => {
     void api
@@ -240,6 +288,105 @@ export function SettingsPage() {
           </div>
           <div className="srow" data-rise style={{ "--i": 2 } as CSSProperties}>
             <div>
+              <div className="srow__label">Sound preset</div>
+              <div className="srow__hint">{activePreset.hint}</div>
+            </div>
+            <div className="preset-controls" ref={presetDropdownRef}>
+              {activePreset.value !== "silent" && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={!settings.notifications.sounds_enabled}
+                  title={`Preview ${activePreset.label}`}
+                  onClick={() =>
+                    void api.previewSoundPreset(
+                      activePreset.value,
+                      "agent_start",
+                      settings.notifications.volume,
+                    )
+                  }
+                >
+                  <span className="preset-preview-label">
+                    <Volume2 size={13} aria-hidden="true" />
+                    Preview
+                  </span>
+                </Button>
+              )}
+              <button
+                type="button"
+                className={`preset-trigger${presetMenuOpen ? " is-open" : ""}`}
+                aria-haspopup="listbox"
+                aria-expanded={presetMenuOpen}
+                aria-label="Sound preset"
+                disabled={!settings.notifications.sounds_enabled}
+                onClick={togglePresetMenu}
+              >
+                <span className="control-label">{activePreset.label}</span>
+                <ChevronDown size={14} className="preset-trigger__chevron" aria-hidden="true" />
+              </button>
+              {presetMenuOpen && (
+                <div
+                  className={`preset-menu${presetMenuUp ? " preset-menu--up" : ""}`}
+                  role="listbox"
+                  aria-label="Sound preset options"
+                >
+                  {SOUND_PRESETS.map((preset) => {
+                    const active = settings.notifications.sound_preset === preset.value;
+                    return (
+                      <div
+                        key={preset.value}
+                        className={`preset-option${active ? " is-active" : ""}`}
+                      >
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={active}
+                          className="preset-option__select"
+                          onClick={() => {
+                            apply({
+                              notifications: {
+                                ...settings.notifications,
+                                sound_preset: preset.value,
+                              },
+                            });
+                            setPresetMenuOpen(false);
+                          }}
+                        >
+                          <span className="preset-option__check" aria-hidden="true">
+                            {active && <Check size={13} />}
+                          </span>
+                          <span className="preset-option__copy">
+                            <span className="preset-option__name">{preset.label}</span>
+                            <span className="preset-option__hint">{preset.hint}</span>
+                          </span>
+                        </button>
+                        {preset.value !== "silent" && (
+                          <button
+                            type="button"
+                            className="preset-option__preview"
+                            title={`Preview ${preset.label}`}
+                            aria-label={`Preview ${preset.label}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void api.previewSoundPreset(
+                                preset.value,
+                                "agent_start",
+                                settings.notifications.volume,
+                              );
+                            }}
+                          >
+                            <Volume2 size={13} aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+          <div className="srow" data-rise style={{ "--i": 3 } as CSSProperties}>
+            <div>
               <div className="srow__label">Volume</div>
               <div className="srow__hint">
                 Adjust loudness across all presets.
@@ -253,6 +400,9 @@ export function SettingsPage() {
                 step={1}
                 aria-label="Sound volume"
                 className="volume-slider"
+                style={{
+                  "--vol-pct": `${Math.round(settings.notifications.volume * 100)}%`,
+                } as CSSProperties}
                 disabled={
                   !settings.notifications.sounds_enabled ||
                   settings.notifications.sound_preset === "silent"
@@ -267,73 +417,23 @@ export function SettingsPage() {
                     },
                   });
                 }}
+                onPointerUp={() => {
+                  if (
+                    settings.notifications.sounds_enabled &&
+                    settings.notifications.sound_preset !== "silent" &&
+                    settings.notifications.volume > 0
+                  ) {
+                    void api.previewSoundPreset(
+                      settings.notifications.sound_preset,
+                      "agent_start",
+                      settings.notifications.volume,
+                    );
+                  }
+                }}
               />
               <span className="volume-value">
                 {Math.round(settings.notifications.volume * 100)}%
               </span>
-            </div>
-          </div>
-          <div className="srow srow--stack" data-rise style={{ "--i": 3 } as CSSProperties}>
-            <div>
-              <div className="srow__label">Sound preset</div>
-              <div className="srow__hint">
-                Each preset synthesises distinct tones for agent start/finish, command holds, pre-end warnings, and low battery.
-              </div>
-            </div>
-            <div
-              className={`preset-grid${!settings.notifications.sounds_enabled ? " is-dimmed" : ""}`}
-              role="radiogroup"
-              aria-label="Sound preset"
-            >
-              {SOUND_PRESETS.map((preset) => {
-                const active = settings.notifications.sound_preset === preset.value;
-                return (
-                  <div
-                    key={preset.value}
-                    className={`preset-card${active ? " is-active" : ""}`}
-                  >
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      className="preset-card__select"
-                      onClick={() =>
-                        apply({
-                          notifications: {
-                            ...settings.notifications,
-                            sound_preset: preset.value,
-                          },
-                        })
-                      }
-                    >
-                      <span className="preset-card__dot" aria-hidden="true" />
-                      <span className="preset-card__copy">
-                        <span className="preset-card__name">{preset.label}</span>
-                        <span className="preset-card__hint">{preset.hint}</span>
-                      </span>
-                    </button>
-                    {preset.value !== "silent" && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        title={`Preview ${preset.label} sound`}
-                        onClick={() =>
-                          void api.previewSoundPreset(
-                            preset.value,
-                            "agent_start",
-                            settings.notifications.volume,
-                          )
-                        }
-                      >
-                        <span className="preset-preview-label">
-                          <Volume2 size={13} aria-hidden="true" />
-                          Preview
-                        </span>
-                      </Button>
-                    )}
-                  </div>
-                );
-              })}
             </div>
           </div>
         </div>
@@ -412,9 +512,9 @@ export function SettingsPage() {
                       : cliError
                         ? cliError
                         : cliJustInstalled && cli?.installed
-                          ? `Installed v${cli.installed_version ?? cli.bundled_version}. Open a new terminal window to use \`ember\`.`
+                          ? `Installed v${cli.installed_version ?? cli.bundled_version}. Open a new terminal window to use ember.`
                           : (cli?.detail ??
-                            "Install the `ember` command for coding agents and scripts (per-user, no admin rights).")}
+                            "Install the ember command for coding agents and scripts (per-user, no admin rights).")}
               </div>
             </div>
             <div className="srow__actions">

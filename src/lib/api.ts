@@ -71,6 +71,7 @@ export const api = {
   startManualUnlimited: () => call<void>("start_manual_unlimited"),
   stopManual: () => call<void>("stop_manual"),
   extendManual: (seconds: number) => call<void>("extend_manual", { seconds }),
+  endCommandHold: (id: string) => call<void>("end_command_hold", { id }),
   setPaused: (paused: boolean) => call<void>("set_paused", { paused }),
   pauseFor: (seconds: number) => call<void>("pause_for", { seconds }),
 

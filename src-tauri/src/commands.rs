@@ -114,6 +114,12 @@ pub fn extend_manual(state: State<'_, Ember>, seconds: u64) -> Result<(), String
 }
 
 #[tauri::command]
+pub fn end_command_hold(state: State<'_, Ember>, id: String) -> Result<(), String> {
+    engine_of(&state)?.end_command_hold(Some(&id), false);
+    Ok(())
+}
+
+#[tauri::command]
 pub fn set_paused(state: State<'_, Ember>, paused: bool) -> Result<(), String> {
     engine_of(&state)?.set_paused(paused);
     Ok(())

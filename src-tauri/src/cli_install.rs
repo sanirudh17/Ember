@@ -85,7 +85,7 @@ pub fn status() -> CliInstallStatus {
 
     let detail = if installed && !needs_repair {
         format!(
-            "Installed (v{}). Open a new terminal to run `ember`.",
+            "Installed (v{}). Open a new terminal to run ember.",
             installed_version.as_deref().unwrap_or(&bundled_version)
         )
     } else if !binary_present && in_path {
@@ -102,9 +102,9 @@ pub fn status() -> CliInstallStatus {
                 .unwrap_or_else(|| "outdated".to_string())
         )
     } else if source.is_none() {
-        "CLI binary not found next to Ember.exe (build `ember-cli` first in dev mode).".to_string()
+        "CLI binary not found next to Ember.exe (build ember-cli first in dev mode).".to_string()
     } else {
-        "Install the `ember` command for coding agents and scripts (per-user, no admin rights)."
+        "Install the ember command for coding agents and scripts (per-user, no admin rights)."
             .to_string()
     };
 
