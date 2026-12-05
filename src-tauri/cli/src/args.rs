@@ -11,6 +11,7 @@ pub enum Command {
         duration_secs: Option<u64>,
         label: Option<String>,
         pid: Option<u32>,
+        keep_display: bool,
         json: bool,
         start_app: bool,
     },
@@ -30,9 +31,19 @@ pub enum Command {
         json: bool,
         start_app: bool,
     },
+    Pause {
+        duration_secs: Option<u64>,
+        json: bool,
+        start_app: bool,
+    },
+    Resume {
+        json: bool,
+        start_app: bool,
+    },
     Run {
         label: Option<String>,
         duration_secs: Option<u64>,
+        keep_display: bool,
         start_app: bool,
         program: String,
         args: Vec<String>,
@@ -74,9 +85,11 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
     match sub {
         "hold" => parse_hold(rest, start_app),
         "status" => parse_status(rest, start_app),
+        "pause" => parse_pause(rest, start_app),
+        "resume" => parse_resume(rest, start_app),
         "run" => parse_run(rest, start_app),
         other => Err(format!(
-            "Unknown command {other:?}. Expected `hold`, `status`, or `run`."
+            "Unknown command {other:?}. Expected `hold`, `status`, `pause`, `resume`, or `run`."
         )),
     }
 }
@@ -126,6 +139,7 @@ fn parse_hold_start(args: &[String], mut start_app: bool) -> Result<Command, Str
     let mut duration_secs: Option<u64> = None;
     let mut label: Option<String> = None;
     let mut pid: Option<u32> = None;
+    let mut keep_display = false;
     let mut json = false;
 
     let mut i = 0;
@@ -133,6 +147,7 @@ fn parse_hold_start(args: &[String], mut start_app: bool) -> Result<Command, Str
         match args[i].as_str() {
             "-h" | "--help" => return Ok(Command::Help),
             "--start-app" => start_app = true,
+            "--display" => keep_display = true,
             "--json" => json = true,
             "--for" | "-f" => {
                 i += 1;
@@ -205,6 +220,7 @@ fn parse_hold_start(args: &[String], mut start_app: bool) -> Result<Command, Str
         duration_secs,
         label,
         pid,
+        keep_display,
         json,
         start_app,
     })
@@ -315,9 +331,85 @@ fn parse_status(args: &[String], mut start_app: bool) -> Result<Command, String>
     Ok(Command::Status { json, start_app })
 }
 
+fn parse_pause(args: &[String], mut start_app: bool) -> Result<Command, String> {
+    let mut duration_secs: Option<u64> = None;
+    let mut json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--json" => json = true,
+            "--start-app" => start_app = true,
+            "--for" | "-f" => {
+                i += 1;
+                let val = args
+                    .get(i)
+                    .ok_or_else(|| "Option `--for` requires a duration (e.g. `30m`).".to_string())?;
+                let secs = parse_duration(val)?;
+                if secs > MAX_COMMAND_HOLD_SECS {
+                    return Err(format!(
+                        "Pause duration {val:?} exceeds the maximum of {}h.",
+                        MAX_COMMAND_HOLD_SECS / 3_600
+                    ));
+                }
+                duration_secs = Some(secs);
+            }
+            s if s.starts_with("--for=") => {
+                let val = &s["--for=".len()..];
+                let secs = parse_duration(val)?;
+                if secs > MAX_COMMAND_HOLD_SECS {
+                    return Err(format!(
+                        "Pause duration {val:?} exceeds the maximum of {}h.",
+                        MAX_COMMAND_HOLD_SECS / 3_600
+                    ));
+                }
+                duration_secs = Some(secs);
+            }
+            s if s.starts_with('-') => {
+                return Err(format!("Unknown option {s:?} for `ember pause`."));
+            }
+            val => {
+                if duration_secs.is_some() {
+                    return Err("Too many arguments for `ember pause [duration]`.".to_string());
+                }
+                let secs = parse_duration(val)?;
+                if secs > MAX_COMMAND_HOLD_SECS {
+                    return Err(format!(
+                        "Pause duration {val:?} exceeds the maximum of {}h.",
+                        MAX_COMMAND_HOLD_SECS / 3_600
+                    ));
+                }
+                duration_secs = Some(secs);
+            }
+        }
+        i += 1;
+    }
+
+    Ok(Command::Pause {
+        duration_secs,
+        json,
+        start_app,
+    })
+}
+
+fn parse_resume(args: &[String], mut start_app: bool) -> Result<Command, String> {
+    let mut json = false;
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--json" => json = true,
+            "--start-app" => start_app = true,
+            other => return Err(format!("Unknown option {other:?} for `ember resume`.")),
+        }
+    }
+    Ok(Command::Resume { json, start_app })
+}
+
 fn parse_run(args: &[String], mut start_app: bool) -> Result<Command, String> {
     let mut label: Option<String> = None;
     let mut duration_secs: Option<u64> = None;
+    let mut keep_display = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -328,6 +420,7 @@ fn parse_run(args: &[String], mut start_app: bool) -> Result<Command, String> {
             }
             "-h" | "--help" => return Ok(Command::Help),
             "--start-app" => start_app = true,
+            "--display" => keep_display = true,
             "--label" | "-l" => {
                 i += 1;
                 let val = args
@@ -386,6 +479,7 @@ fn parse_run(args: &[String], mut start_app: bool) -> Result<Command, String> {
     Ok(Command::Run {
         label,
         duration_secs,
+        keep_display,
         start_app,
         program,
         args: cmd_args,
@@ -396,16 +490,19 @@ pub const HELP_TEXT: &str = "\
 ember — Keep your Windows PC awake from the command line
 
 USAGE:
-  ember hold start [--for <dur>] [--label <text>] [--pid <N>] [--start-app]
+  ember hold start [--for <dur>] [--label <text>] [--pid <N>] [--display] [--start-app]
   ember hold extend [id] <dur> [--start-app]
   ember hold end [id | --all] [--start-app]
   ember status [--json] [--start-app]
-  ember run [--label <text>] [--start-app] -- <command> [args...]
+  ember pause [dur] [--json] [--start-app]
+  ember resume [--json] [--start-app]
+  ember run [--label <text>] [--display] [--start-app] -- <command> [args...]
 
 OPTIONS:
   --for <dur>      Hold duration (e.g. 30m, 2h, 1h30m; default 2h, max 12h)
   --label <text>   Human-readable label shown in Ember and notifications
   --pid <N>        Automatically end the hold when process N exits
+  --display        Keep the display lit for this hold even if global display hold is off
   --json           Emit machine-readable JSON output
   --start-app      Start Ember hidden in the system tray if not running
   -h, --help       Show this help
@@ -437,6 +534,7 @@ mod tests {
             "npm run build",
             "--pid",
             "1234",
+            "--display",
             "--start-app",
         ]))
         .unwrap();
@@ -446,6 +544,7 @@ mod tests {
                 duration_secs: Some(7_200),
                 label: Some("npm run build".into()),
                 pid: Some(1234),
+                keep_display: true,
                 json: false,
                 start_app: true,
             }
@@ -521,6 +620,7 @@ mod tests {
                 "run",
                 "--label",
                 "full build",
+                "--display",
                 "--",
                 "npm",
                 "run",
@@ -531,11 +631,40 @@ mod tests {
             Command::Run {
                 label: Some("full build".into()),
                 duration_secs: None,
+                keep_display: true,
                 start_app: false,
                 program: "npm".into(),
                 args: v(&["run", "build", "--watch"]),
             }
         );
+    }
+
+    #[test]
+    fn parses_pause_and_resume_commands() {
+        assert_eq!(
+            parse(&v(&["ember", "pause"])).unwrap(),
+            Command::Pause {
+                duration_secs: None,
+                json: false,
+                start_app: false,
+            }
+        );
+        assert_eq!(
+            parse(&v(&["ember", "pause", "30m", "--json"])).unwrap(),
+            Command::Pause {
+                duration_secs: Some(1_800),
+                json: true,
+                start_app: false,
+            }
+        );
+        assert_eq!(
+            parse(&v(&["ember", "resume", "--start-app"])).unwrap(),
+            Command::Resume {
+                json: false,
+                start_app: true,
+            }
+        );
+        assert!(parse(&v(&["ember", "pause", "24h"])).is_err());
     }
 
     #[test]

@@ -25,6 +25,7 @@ unsafe extern "system" fn ctrl_handler(_ctrl_type: u32) -> BOOL {
 pub fn run_command(
     label: Option<String>,
     duration_secs: Option<u64>,
+    keep_display: bool,
     start_app: bool,
     program: &str,
     args: &[String],
@@ -46,6 +47,7 @@ pub fn run_command(
                     label: Some(effective_label),
                     pid: Some(std::process::id()),
                     keep_open: true,
+                    keep_display,
                 },
                 &token,
             ) {

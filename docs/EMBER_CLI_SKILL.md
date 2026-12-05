@@ -55,11 +55,13 @@ Ending an already-ended hold exits `0` safely.
 
 | Command | Behavior |
 | --- | --- |
-| `ember hold start [--for 2h] [--label text] [--pid N]` | Starts a command hold and prints its ID (e.g. `ch_a1b2c3d4`). Default `2h`, max `12h`. |
+| `ember hold start [--for 2h] [--label text] [--pid N] [--display]` | Starts a command hold and prints its ID (e.g. `ch_a1b2c3d4`). Default `2h`, max `12h`. Pass `--display` to keep the screen lit even if global display hold is off. |
 | `ember hold extend [id] 30m` | Extends the hold (capped at 12h remaining). |
 | `ember hold end [id]` | Ends the command hold (idempotent; exits `0` if already ended). |
+| `ember pause [30m]` | Pauses Ember for a duration or indefinitely until resumed. |
+| `ember resume` | Clears an active pause immediately. |
 | `ember status [--json]` | Prints current awake state, active agents, manual hold, and command holds. |
-| `ember run [--label text] -- <cmd>` | Holds awake while `<cmd>` runs, then releases and returns `<cmd>`'s exit code. |
+| `ember run [--label text] [--display] -- <cmd>` | Holds awake while `<cmd>` runs, then releases and returns `<cmd>`'s exit code. |
 
 - Add `--start-app` to any command if you want Ember started silently in the system tray when not already running. The CLI never opens the Ember window.
 - Exit codes: `0` success, `1` operational error (e.g. Ember not running), `2` invalid arguments.

@@ -58,6 +58,8 @@ pub enum CliOp {
         pid: Option<u32>,
         #[serde(default)]
         keep_open: bool,
+        #[serde(default)]
+        keep_display: bool,
     },
     HoldExtend {
         id: Option<String>,
@@ -68,6 +70,10 @@ pub enum CliOp {
         #[serde(default)]
         all: bool,
     },
+    Pause {
+        duration_secs: Option<u64>,
+    },
+    Resume,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -81,6 +87,8 @@ pub struct CommandHoldInfo {
     pub countdown: String,
     pub pid: Option<u32>,
     pub connection_bound: bool,
+    #[serde(default)]
+    pub keep_display: bool,
 }
 
 impl CommandHoldInfo {
@@ -96,6 +104,7 @@ impl CommandHoldInfo {
             countdown: clock(remaining),
             pid: hold.pid,
             connection_bound: hold.connection_bound,
+            keep_display: hold.keep_display,
         }
     }
 }
@@ -432,9 +441,15 @@ pub fn process_line(
                 label,
                 pid,
                 keep_open,
+                keep_display,
             } => {
-                match engine.start_command_hold(*duration_secs, label.as_deref(), *pid, *keep_open)
-                {
+                match engine.start_command_hold_with_display(
+                    *duration_secs,
+                    label.as_deref(),
+                    *pid,
+                    *keep_open,
+                    *keep_display,
+                ) {
                     Ok(hold) => {
                         if *keep_open {
                             keep_open_id = Some(hold.id.clone());
@@ -475,6 +490,43 @@ pub fn process_line(
                 let mut r = CliResponse::ok();
                 r.ended_ids = outcome.ended.into_iter().map(|h| h.id).collect();
                 r.already_ended = outcome.already_ended;
+                response = r;
+            }
+            CliOp::Pause { duration_secs } => {
+                match duration_secs {
+                    Some(secs) if *secs == 0 => {
+                        response = CliResponse::err(
+                            EXIT_USAGE,
+                            "Pause duration must be at least 1 second.",
+                        );
+                    }
+                    Some(secs) if *secs > crate::engine::MAX_COMMAND_HOLD_SECS => {
+                        response = CliResponse::err(
+                            EXIT_USAGE,
+                            format!(
+                                "Pause duration exceeds maximum of {}h.",
+                                crate::engine::MAX_COMMAND_HOLD_SECS / 3_600
+                            ),
+                        );
+                    }
+                    Some(secs) => {
+                        engine.pause_for(*secs);
+                        let mut r = CliResponse::ok();
+                        r.status = Some(build_status(engine, now_u));
+                        response = r;
+                    }
+                    None => {
+                        engine.set_paused(true);
+                        let mut r = CliResponse::ok();
+                        r.status = Some(build_status(engine, now_u));
+                        response = r;
+                    }
+                }
+            }
+            CliOp::Resume => {
+                engine.set_paused(false);
+                let mut r = CliResponse::ok();
+                r.status = Some(build_status(engine, now_u));
                 response = r;
             }
         }
@@ -679,6 +731,7 @@ mod tests {
                 label: Some("npm run build".into()),
                 pid: None,
                 keep_open: false,
+                keep_display: false,
             },
         })
         .unwrap();
@@ -787,6 +840,7 @@ mod tests {
                 label: Some("cargo test".into()),
                 pid: Some(std::process::id()),
                 keep_open: true,
+                keep_display: false,
             },
         })
         .unwrap();
@@ -858,6 +912,7 @@ mod tests {
                 label: Some("cargo test".into()),
                 pid: None,
                 keep_open: false,
+                keep_display: false,
             },
         })
         .unwrap();
@@ -920,5 +975,60 @@ mod tests {
             assert!(!out.snapshot.engaged);
             assert!(!e.sleep_blocker().is_engaged());
         }
+    }
+
+    #[test]
+    fn pause_resume_and_display_hold_work_over_cli_protocol() {
+        let engine = test_engine();
+        {
+            let mut e = engine.lock().unwrap();
+            e.settings.keep_display_on = false;
+        }
+        let acc = access(&engine);
+
+        // Start a command hold with `--display`.
+        let start_req = serde_json::to_string(&CliRequestWire {
+            v: PROTOCOL_VERSION,
+            token: "tok".into(),
+            op: CliOp::HoldStart {
+                duration_secs: Some(900),
+                label: Some("render video".into()),
+                pid: None,
+                keep_open: false,
+                keep_display: true,
+            },
+        })
+        .unwrap();
+        let (resp, _) = process_line(&start_req, "tok", &acc);
+        assert!(resp.ok);
+        let hold = resp.hold.unwrap();
+        assert!(hold.keep_display);
+        assert!(engine.lock().unwrap().command_holds.any_keep_display());
+
+        // Timed pause via CLI.
+        let pause_req = serde_json::to_string(&CliRequestWire {
+            v: PROTOCOL_VERSION,
+            token: "tok".into(),
+            op: CliOp::Pause {
+                duration_secs: Some(1_800),
+            },
+        })
+        .unwrap();
+        let (p_resp, _) = process_line(&pause_req, "tok", &acc);
+        assert!(p_resp.ok);
+        let pst = p_resp.status.unwrap();
+        assert!(pst.paused);
+        assert_eq!(pst.paused_remaining_secs, Some(1_800));
+
+        // Resume via CLI.
+        let resume_req = serde_json::to_string(&CliRequestWire {
+            v: PROTOCOL_VERSION,
+            token: "tok".into(),
+            op: CliOp::Resume,
+        })
+        .unwrap();
+        let (r_resp, _) = process_line(&resume_req, "tok", &acc);
+        assert!(r_resp.ok);
+        assert!(!r_resp.status.unwrap().paused);
     }
 }

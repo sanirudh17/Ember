@@ -366,6 +366,7 @@ pub fn spawn_loop(app: AppHandle, window: WebviewWindow) {
             let mut last_overlay: Option<bool> = None;
             let mut last_theme: Option<Theme> = None;
             let mut last_autostart: Option<bool> = None;
+            let mut was_visible = false;
             let mut last_saved = Instant::now();
 
             loop {
@@ -411,11 +412,15 @@ pub fn spawn_loop(app: AppHandle, window: WebviewWindow) {
                     last_autostart = Some(settings.launch_at_login);
                 }
 
+                let visible = window.is_visible().unwrap_or(false);
+
                 // --- title ----------------------------------------------------
-                let title = outcome.snapshot.window_title();
-                if title != last_title {
-                    let _ = window.set_title(&title);
-                    last_title = title;
+                if visible {
+                    let title = outcome.snapshot.window_title();
+                    if title != last_title {
+                        let _ = window.set_title(&title);
+                        last_title = title;
+                    }
                 }
 
                 // --- tray -----------------------------------------------------
@@ -423,7 +428,7 @@ pub fn spawn_loop(app: AppHandle, window: WebviewWindow) {
                 crate::tray::refresh(&app, &outcome.snapshot);
 
                 // --- overlay icon ----------------------------------------------
-                if last_overlay != Some(outcome.snapshot.engaged) {
+                if visible && last_overlay != Some(outcome.snapshot.engaged) {
                     let icon = if outcome.snapshot.engaged {
                         Some(Image::new(&backdrop::ember_dot_rgba(), 16, 16).to_owned())
                     } else {
@@ -451,9 +456,13 @@ pub fn spawn_loop(app: AppHandle, window: WebviewWindow) {
                 }
 
                 // --- emit ------------------------------------------------------
-                if outcome.emit {
+                // Avoid waking WebView2 and re-rendering React while hidden in
+                // the tray; push an immediate snapshot the moment the window
+                // becomes visible again.
+                if visible && (outcome.emit || !was_visible) {
                     let _ = app.emit("state-changed", &outcome.snapshot);
                 }
+                was_visible = visible;
 
                 // --- periodic settings save ------------------------------------
                 if ember.window_dirty.load(Ordering::Relaxed)

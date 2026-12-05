@@ -9,7 +9,13 @@ import { Check, ChevronDown, Volume2 } from "lucide-react";
 import { Button, Segmented, Switch, type SegmentedOption } from "../components/ui";
 import { api } from "../lib/api";
 import { useReady, useStore } from "../lib/store";
-import type { CliInstallStatus, SoundPreset, Theme } from "../types";
+import type { CliInstallStatus, SoundEvent, SoundPreset, Theme } from "../types";
+
+const PREVIEW_CYCLE: { event: SoundEvent; label: string }[] = [
+  { event: "agent_start", label: "agent start" },
+  { event: "command_start", label: "command hold start" },
+  { event: "agent_finish", label: "all finished" },
+];
 
 const SOUND_PRESETS: { value: SoundPreset; label: string; hint: string }[] = [
   { value: "calm", label: "Calm", hint: "Warm felt piano — soft and unhurried." },
@@ -81,8 +87,20 @@ export function SettingsPage() {
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
   const [presetMenuUp, setPresetMenuUp] = useState(false);
   const [draftVolume, setDraftVolume] = useState<number | null>(null);
+  const previewStepRef = useRef<{ preset: SoundPreset; index: number }>({
+    preset: settings.notifications.sound_preset,
+    index: 0,
+  });
   const presetDropdownRef = useRef<HTMLDivElement | null>(null);
   const effectiveVolume = draftVolume ?? settings.notifications.volume;
+
+  const previewNextCue = (preset: SoundPreset, vol: number) => {
+    const cur = previewStepRef.current;
+    const idx = cur.preset === preset ? cur.index % PREVIEW_CYCLE.length : 0;
+    const cue = PREVIEW_CYCLE[idx];
+    previewStepRef.current = { preset, index: (idx + 1) % PREVIEW_CYCLE.length };
+    void api.previewSoundPreset(preset, cue.event, vol);
+  };
 
   const commitVolume = (vol: number, preview: boolean) => {
     setDraftVolume(null);
@@ -321,15 +339,9 @@ export function SettingsPage() {
                   type="button"
                   className="preset-preview-btn"
                   disabled={!settings.notifications.sounds_enabled}
-                  title={`Preview ${activePreset.label}`}
+                  title={`Preview ${activePreset.label} (click again to hear start, command, and finish cues)`}
                   aria-label={`Preview ${activePreset.label}`}
-                  onClick={() =>
-                    void api.previewSoundPreset(
-                      activePreset.value,
-                      "agent_start",
-                      effectiveVolume,
-                    )
-                  }
+                  onClick={() => previewNextCue(activePreset.value, effectiveVolume)}
                 >
                   <Volume2 size={16} aria-hidden="true" />
                 </button>
@@ -343,7 +355,7 @@ export function SettingsPage() {
                 disabled={!settings.notifications.sounds_enabled}
                 onClick={togglePresetMenu}
               >
-                <span className="control-label">{activePreset.label}</span>
+                <span className="preset-trigger__label">{activePreset.label}</span>
                 <ChevronDown size={14} className="preset-trigger__chevron" aria-hidden="true" />
               </button>
               {presetMenuOpen && (
@@ -386,15 +398,11 @@ export function SettingsPage() {
                           <button
                             type="button"
                             className="preset-option__preview"
-                            title={`Preview ${preset.label}`}
+                            title={`Preview ${preset.label} (cycles start, command, and finish cues)`}
                             aria-label={`Preview ${preset.label}`}
                             onClick={(e) => {
                               e.stopPropagation();
-                              void api.previewSoundPreset(
-                                preset.value,
-                                "agent_start",
-                                settings.notifications.volume,
-                              );
+                              previewNextCue(preset.value, effectiveVolume);
                             }}
                           >
                             <Volume2 size={13} aria-hidden="true" />

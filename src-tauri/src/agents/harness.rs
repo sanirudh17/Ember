@@ -9,7 +9,29 @@ use super::{
 use rusqlite::{Connection, OpenFlags};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
+
+#[derive(Clone, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct DbStamp {
+    pid: u32,
+    birth: u64,
+    db: Option<FileStamp>,
+    wal: Option<FileStamp>,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(FileStamp {
+        modified: meta.modified().ok(),
+        len: meta.len(),
+    })
+}
 
 #[derive(Default)]
 pub struct HarnessReader {
@@ -18,6 +40,7 @@ pub struct HarnessReader {
 struct Known {
     sessions: HashMap<(AgentId, String), HookMessage>,
     last_good: Instant,
+    db_stamp: DbStamp,
 }
 #[derive(Debug)]
 struct Row {
@@ -147,8 +170,32 @@ impl HarnessReader {
                 self.clear(&root, registry, now);
                 continue;
             };
+            let db_path = root.join("statev2.sqlite");
+            let wal_path = root.join("statev2.sqlite-wal");
+            let cur_stamp = DbStamp {
+                pid,
+                birth,
+                db: file_stamp(&db_path),
+                wal: file_stamp(&wal_path),
+            };
+            // When all known sessions in this harness root are idle and neither
+            // the SQLite file nor its WAL changed on disk, skip re-opening the
+            // database for up to 2 s (still re-checking periodically in case
+            // NTFS delays WAL mtime updates under open handles).
+            if let Some(prev) = self.known.get(&root) {
+                let any_working = prev
+                    .sessions
+                    .values()
+                    .any(|m| m.event == HookEvent::Working);
+                if !any_working
+                    && prev.db_stamp == cur_stamp
+                    && now.duration_since(prev.last_good) < Duration::from_secs(2)
+                {
+                    continue;
+                }
+            }
             let result = Connection::open_with_flags(
-                root.join("statev2.sqlite"),
+                &db_path,
                 OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )
             .and_then(|db| {
@@ -220,6 +267,7 @@ impl HarnessReader {
                         Known {
                             sessions: next,
                             last_good: now,
+                            db_stamp: cur_stamp,
                         },
                     );
                 }

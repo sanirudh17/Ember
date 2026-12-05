@@ -12,7 +12,8 @@
 use std::f64::consts::PI;
 use std::num::{NonZeroU16, NonZeroU32};
 use std::sync::OnceLock;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::time::Duration;
 
 use rodio::buffer::SamplesBuffer;
 use rodio::{DeviceSinkBuilder, MixerDeviceSink};
@@ -126,17 +127,31 @@ pub fn play_event(preset: SoundPreset, event: SoundEvent, volume: f32) {
     });
 }
 
-fn audio_loop(rx: std::sync::mpsc::Receiver<AudioCmd>) {
-    let sink: Option<MixerDeviceSink> = match DeviceSinkBuilder::open_default_sink() {
-        Ok(s) => Some(s),
-        Err(e) => {
-            eprintln!("ember: audio output unavailable ({e}); sounds disabled");
-            None
-        }
-    };
+/// Drop the WASAPI output stream after this much silence so `audiodg.exe`
+/// stays idle on battery and output-device switches (headphones / Bluetooth)
+/// are picked up automatically on the next sound.
+const AUDIO_IDLE_CLOSE: Duration = Duration::from_secs(10);
 
-    while let Ok(cmd) = rx.recv() {
-        let Some(sink) = sink.as_ref() else { continue };
+fn audio_loop(rx: std::sync::mpsc::Receiver<AudioCmd>) {
+    let mut sink: Option<MixerDeviceSink> = None;
+
+    loop {
+        let cmd = if sink.is_some() {
+            match rx.recv_timeout(AUDIO_IDLE_CLOSE) {
+                Ok(cmd) => cmd,
+                Err(RecvTimeoutError::Timeout) => {
+                    sink = None;
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match rx.recv() {
+                Ok(cmd) => cmd,
+                Err(_) => break,
+            }
+        };
+
         let (mut data, gain) = match cmd {
             AudioCmd::PlayChime { chime, volume } => (synth(chime), volume),
             AudioCmd::PlayEvent {
@@ -148,13 +163,27 @@ fn audio_loop(rx: std::sync::mpsc::Receiver<AudioCmd>) {
         if data.is_empty() || gain <= 0.001 {
             continue;
         }
+
+        if sink.is_none() {
+            match DeviceSinkBuilder::open_default_sink() {
+                Ok(s) => sink = Some(s),
+                Err(e) => {
+                    eprintln!("ember: audio output unavailable ({e}); sounds disabled");
+                    continue;
+                }
+            }
+        }
+        let Some(active_sink) = sink.as_ref() else {
+            continue;
+        };
+
         scale_samples(&mut data, gain);
         let buffer = SamplesBuffer::new(
             NonZeroU16::new(1).unwrap(),
             NonZeroU32::new(SR).unwrap(),
             data,
         );
-        let player = rodio::Player::connect_new(sink.mixer());
+        let player = rodio::Player::connect_new(active_sink.mixer());
         player.set_volume(1.0);
         player.append(buffer);
         // Let it ring out even if this handle is dropped.

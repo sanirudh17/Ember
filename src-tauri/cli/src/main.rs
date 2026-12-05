@@ -42,6 +42,7 @@ fn execute(argv: &[String]) -> i32 {
             duration_secs,
             label,
             pid,
+            keep_display,
             json,
             start_app,
         } => {
@@ -55,6 +56,7 @@ fn execute(argv: &[String]) -> i32 {
                     label,
                     pid,
                     keep_open: false,
+                    keep_display,
                 },
                 &token,
             ) {
@@ -223,13 +225,88 @@ fn execute(argv: &[String]) -> i32 {
                 }
             }
         }
+        Command::Pause {
+            duration_secs,
+            json,
+            start_app,
+        } => {
+            let (conn, token) = match connect_or_start(start_app) {
+                Ok(pair) => pair,
+                Err(err) => return report_pipe_error(err, json),
+            };
+            match conn.request(CliOp::Pause { duration_secs }, &token) {
+                Ok(resp) if resp.ok => {
+                    if json {
+                        if let Some(status) = resp.status {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&status).unwrap_or_default()
+                            );
+                        } else {
+                            println!("{}", serde_json::json!({ "ok": true, "paused": true }));
+                        }
+                    } else if let Some(secs) = duration_secs {
+                        println!("Paused Ember for {}.", format_duration(secs));
+                    } else {
+                        println!("Paused Ember until resumed.");
+                    }
+                    EXIT_OK
+                }
+                Ok(resp) => {
+                    report_error(
+                        resp.message.as_deref().unwrap_or("Failed to pause Ember."),
+                        json,
+                    );
+                    i32::from(resp.code)
+                }
+                Err(e) => {
+                    report_error(&e, json);
+                    EXIT_FAILURE
+                }
+            }
+        }
+        Command::Resume { json, start_app } => {
+            let (conn, token) = match connect_or_start(start_app) {
+                Ok(pair) => pair,
+                Err(err) => return report_pipe_error(err, json),
+            };
+            match conn.request(CliOp::Resume, &token) {
+                Ok(resp) if resp.ok => {
+                    if json {
+                        if let Some(status) = resp.status {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&status).unwrap_or_default()
+                            );
+                        } else {
+                            println!("{}", serde_json::json!({ "ok": true, "paused": false }));
+                        }
+                    } else {
+                        println!("Resumed Ember.");
+                    }
+                    EXIT_OK
+                }
+                Ok(resp) => {
+                    report_error(
+                        resp.message.as_deref().unwrap_or("Failed to resume Ember."),
+                        json,
+                    );
+                    i32::from(resp.code)
+                }
+                Err(e) => {
+                    report_error(&e, json);
+                    EXIT_FAILURE
+                }
+            }
+        }
         Command::Run {
             label,
             duration_secs,
+            keep_display,
             start_app,
             program,
             args,
-        } => runner::run_command(label, duration_secs, start_app, &program, &args),
+        } => runner::run_command(label, duration_secs, keep_display, start_app, &program, &args),
     }
 }
 

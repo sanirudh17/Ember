@@ -29,6 +29,8 @@ pub enum CliOp {
         label: Option<String>,
         pid: Option<u32>,
         keep_open: bool,
+        #[serde(default)]
+        keep_display: bool,
     },
     HoldExtend {
         id: Option<String>,
@@ -38,6 +40,10 @@ pub enum CliOp {
         id: Option<String>,
         all: bool,
     },
+    Pause {
+        duration_secs: Option<u64>,
+    },
+    Resume,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -51,6 +57,8 @@ pub struct CommandHoldInfo {
     pub countdown: String,
     pub pid: Option<u32>,
     pub connection_bound: bool,
+    #[serde(default)]
+    pub keep_display: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

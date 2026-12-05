@@ -536,6 +536,24 @@ impl Engine {
     // Command holds (CLI / script source)
     // -----------------------------------------------------------------------
 
+    /// Start a new independent command hold with an optional per-hold display
+    /// override (`--display`). Never cancels or replaces manual or agent holds.
+    pub fn start_command_hold_with_display(
+        &mut self,
+        duration_secs: Option<u64>,
+        label: Option<&str>,
+        pid: Option<u32>,
+        connection_bound: bool,
+        keep_display: bool,
+    ) -> Result<CommandHold, String> {
+        let mut hold = self.start_command_hold(duration_secs, label, pid, connection_bound)?;
+        if keep_display {
+            self.command_holds.set_keep_display(&hold.id, true);
+            hold.keep_display = true;
+        }
+        Ok(hold)
+    }
+
     /// Start a new independent command hold. Never cancels or replaces manual
     /// or agent holds.
     pub fn start_command_hold(
@@ -925,7 +943,9 @@ impl Engine {
             // standby after VIDEOIDLE expires during unattended tasks like renders.
             // Automatic agent holds follow the user's `keep_display_on` preference
             // while holding SystemRequired + ExecutionRequired.
-            let keep_display = self.settings.keep_display_on || self.manual.active;
+            let keep_display = self.settings.keep_display_on
+                || self.manual.active
+                || self.command_holds.any_keep_display();
             let reassert = POWER_REASSERT.swap(false, Ordering::Relaxed);
             let result = if reassert && self.blocker.is_engaged() {
                 self.blocker.reassert(&reason, keep_display)

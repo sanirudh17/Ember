@@ -34,6 +34,10 @@ pub struct CommandHold {
     pub pid_birth: Option<u64>,
     /// True for `ember run` holds tied to an open named-pipe connection.
     pub connection_bound: bool,
+    /// True when started with `--display` so the screen stays lit even if
+    /// global `keep_display_on` is disabled.
+    #[serde(default)]
+    pub keep_display: bool,
     /// True once the 5-minute pre-end warning notification has fired for this
     /// hold's current expiry window. Reset whenever the hold is extended.
     #[serde(skip)]
@@ -109,6 +113,16 @@ impl CommandHolds {
         !self.holds.is_empty()
     }
 
+    pub fn any_keep_display(&self) -> bool {
+        self.holds.iter().any(|h| h.keep_display)
+    }
+
+    pub fn set_keep_display(&mut self, id: &str, keep_display: bool) {
+        if let Some(hold) = self.holds.iter_mut().find(|h| h.id == id) {
+            hold.keep_display = keep_display;
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.holds.len()
     }
@@ -174,6 +188,7 @@ impl CommandHolds {
             pid,
             pid_birth,
             connection_bound,
+            keep_display: false,
             pre_end_warned: false,
         };
         self.holds.push(hold.clone());

@@ -89,12 +89,14 @@ Install the standalone `ember` console CLI from **Settings → Command line** (c
 # Hold the PC awake while a single command runs (releases automatically on exit or crash)
 ember run --label "cargo test" -- cargo test --release
 
-# Manage detached command holds (default 2h, max 12h)
+# Manage detached command holds (default 2h, max 12h; add --display to keep screen lit)
 $id = ember hold start --for 2h --label "npm run build" --pid 12345
 ember hold extend $id 30m
 ember hold end $id
 
-# Inspect live hold sources (human-readable or JSON)
+# Pause, resume, or inspect live hold sources (human-readable or JSON)
+ember pause 30m
+ember resume
 ember status --json
 ```
 
