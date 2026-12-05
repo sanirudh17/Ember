@@ -29,7 +29,7 @@ Ember is a keep-awake companion for Windows aimed at people who leave long agent
 
 The usual keep-awake tool is a toggle you forget: you turn it on and your laptop never sleeps again, or you forget it and a multi-hour agent run gets suspended halfway. Ember replaces the toggle with detection. Busy machines stay awake, quiet machines sleep like normal, and you never think about it.
 
-> **New here?** Install the single `Ember_1.3.0_x64-setup.exe` from [Releases](https://github.com/sanirudh17/Ember/releases/latest) and run it. Ember lives in the tray and updates itself from then on.
+> **New here?** Install `Ember_1.4.0_x64-setup.exe` from [Releases](https://github.com/sanirudh17/Ember/releases/latest) and run it. Ember lives in the tray and updates itself from then on.
 
 ---
 
@@ -68,11 +68,11 @@ The usual keep-awake tool is a toggle you forget: you turn it on and your laptop
 
 **Control and comfort**
 
-- **Three independent hold sources.** Coding agents (hooks), your manual hold (`30m`, `1h`, `2h`, custom / `Until HH:MM`, or `Until released`), and CLI command holds (`ember hold` / `ember run`) operate independently — Ember keeps the PC awake while any source is active and releases only when all finish.
+- **Three independent hold sources.** Coding agents (hooks), your manual hold (`30m`, `1h`, `2h`, custom / `Until HH:MM`, or `Until released`), and CLI command holds (`ember hold` / `ember run`) operate independently — active command holds appear on the **Awake** screen with an **End** button, and Ember releases the PC only when all sources finish.
 - **Quiet tray & clear notifications.** Launches silently into the system tray at login (`--background`), lists active hold sources in the tray menu and hover tooltip, tells agents and command holds apart in toasts, warns once 5 minutes before a timed hold ends, and coalesces the final release into one *"Everything finished. The PC can sleep again."* notification.
-- **Synthesised sound presets.** Pick from six code-synthesised presets (**Calm** default, **Smooth**, **Crystal**, **Minimal**, **Classic**, **Silent**) with per-preset Preview buttons, a volume slider, and separate **Sounds** and **Notifications** switches.
+- **Synthesised sound presets.** Pick from six code-synthesised presets (**Calm** default felt piano, **Smooth** velvet ambient swell, **Crystal** harp brush, **Minimal** sudden wooden tap, **Classic**, and **Silent**) from a compact dropdown with inline preview buttons, a perceptual volume slider, and separate **Sounds** and **Notifications** switches.
 - **Keep the screen on, or hands off.** Optionally keep the display lit while holding for agents or commands; manual holds always keep the display awake so Modern Standby cannot cut off unattended runs.
-- **Quiet surface.** Smoked-obsidian dark mode and studio light mode with warm amber accents, a unified Agents panel, and an Awake view that explains every engine decision.
+- **Quiet surface.** Smoked-obsidian dark mode and studio light mode with warm amber accents, smooth sliding sidebar navigation, a unified Agents panel, and an Awake view that explains every engine decision.
 
 **Signed, local-first updates**
 
@@ -159,11 +159,11 @@ Install, repair or remove any agent's hook from the **Agents** tab. Every write 
 
 **General** — `Launch at login` (quiet tray start via `--background`) · `Appearance` (System / Light / Dark).
 
-**Notifications & sounds** — separate `Notifications` and `Sounds` switches · `Volume` slider · `Sound preset` picker (`Calm`, `Smooth`, `Crystal`, `Minimal`, `Classic`, `Silent`) with per-preset `Preview` buttons.
+**Notifications & sounds** — separate `Notifications` and `Sounds` switches · `Sound preset` dropdown (`Calm`, `Smooth`, `Crystal`, `Minimal`, `Classic`, `Silent`) with speaker preview buttons · `Volume` slider.
 
 **Power & display** — `Battery floor` (10 / 15 / 20 / 30 %) · `Require charger for lid hold` · `Keep the screen on`.
 
-**Command line** — `Install`, `Repair`, and `Remove` for the per-user `ember` CLI on `PATH`.
+**Command line** — per-user `ember` CLI on `PATH` (`Install`, `Remove`, and `Repair` whenever the binary or `PATH` entry needs attention).
 
 **Updates** — your version, a plain-language status line, and `Check now` / `Install vX.Y.Z`. Every download is signature-verified before it runs.
 
@@ -177,7 +177,7 @@ Download the latest installer from the [**Releases**](https://github.com/sanirud
 
 | Installer | Notes |
 | --- | --- |
-| **`Ember_1.3.0_x64-setup.exe`** | NSIS installer — single executable, no extra dependencies. Recommended. |
+| **`Ember_1.4.0_x64-setup.exe`** | NSIS installer — single executable, no extra dependencies. Recommended. |
 
 The installer is currently unsigned, so Windows SmartScreen may show *"Windows protected your PC"* → **More info → Run anyway**.
 
@@ -187,7 +187,7 @@ The installer is currently unsigned, so Windows SmartScreen may show *"Windows p
 
 ## Updating
 
-From 1.0.0 onward Ember updates itself. At launch — and every few hours after that — it quietly asks GitHub whether a newer release exists. If one does, a small **Update** pill appears in the top bar; installing verifies the build's signature, swaps it in place and restarts Ember. Your settings, hook installs and history are left alone.
+Ember updates itself. At launch — and every few hours after that — it quietly asks GitHub whether a newer release exists. If one does, a small **Update** pill appears in the top bar; installing verifies the build's signature, swaps it in place and restarts Ember. Your settings, hook installs and history are left alone.
 
 You can also check on demand from **Settings → Updates → Check now**. A check that cannot reach GitHub says so in plain language and changes nothing; when there is nothing newer, Ember says *"You're on the latest version."*
 
@@ -219,7 +219,7 @@ npm run tauri dev
 
 ```bash
 npm run tauri build
-# → src-tauri/target/release/bundle/nsis/Ember_1.3.0_x64-setup.exe
+# → src-tauri/target/release/bundle/nsis/Ember_1.4.0_x64-setup.exe
 ```
 
 **Run the test suite**
@@ -236,7 +236,7 @@ Releases are built and signed with the updater key; the workflow drafts the GitH
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1   # local signed release build
-git tag v1.3.0 && git push origin v1.3.0                              # CI builds, signs, and drafts the release
+git tag v1.4.0 && git push origin v1.4.0                              # CI builds, signs, and drafts the release
 ```
 
 ---
@@ -336,10 +336,4 @@ Released under the [MIT License](LICENSE). © 2026 Sanirudh ([sanirudh17](https:
 
 ## Acknowledgements
 
-Built with [Tauri](https://v2.tauri.app/). Agent integrations follow each tool's own documented hook or extension surface — the full per-agent matrix, including the pitfalls each one had on Windows, lives in [`docs/AGENT_INTEGRATIONS.md`](docs/AGENT_INTEGRATIONS.md).
-
-### Detection coverage in v1.3.0
-
-Reasoning and tool runs belong to the enclosing turn; explicit user-question waits, cancellation, session closure, and abrupt process exit release cleanly, with a 45-minute cap on silent sessions. See [the agent audit](docs/AGENT_DETECTION_AUDIT.md) for tested sequences and host limits.
-
-After updating, repair any flagged integrations in **Agents** and restart their hosts. On battery-powered Modern Standby devices, plug in for long unattended runs; Ember prevents automatic idle sleep, not explicit shutdown or Windows safety actions.
+Built with [Tauri](https://v2.tauri.app/). Agent integrations follow each tool's own documented hook or extension surface — the full per-agent matrix, including the pitfalls each one had on Windows, lives in [`docs/AGENT_INTEGRATIONS.md`](docs/AGENT_INTEGRATIONS.md), and tested detection sequences live in [`docs/AGENT_DETECTION_AUDIT.md`](docs/AGENT_DETECTION_AUDIT.md).

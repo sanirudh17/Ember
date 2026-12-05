@@ -859,13 +859,13 @@ export function createMockBackend() {
           needs_repair: false,
           binary_present: mockCliInstalled,
           in_path: mockCliInstalled,
-          installed_version: mockCliInstalled ? "1.3.0" : null,
-          bundled_version: "1.3.0",
+          installed_version: mockCliInstalled ? "1.4.0" : null,
+          bundled_version: "1.4.0",
           install_path: "%LOCALAPPDATA%\\Ember\\bin\\ember.exe",
           bin_dir: "%LOCALAPPDATA%\\Ember\\bin",
           source_available: true,
           detail: mockCliInstalled
-            ? "Installed (v1.3.0). Open a new terminal to run ember."
+            ? "Installed (v1.4.0). Open a new terminal to run ember."
             : "Install the ember command for coding agents and scripts (per-user, no admin rights).",
         };
         return cli;
