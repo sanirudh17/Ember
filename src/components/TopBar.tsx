@@ -6,7 +6,7 @@
  * are routed through Rust; the frontend needs no window permissions.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Copy, Minus, Square, X } from "lucide-react";
 
 import { InterfaceIcon } from "./InterfaceIcon";
@@ -31,6 +31,25 @@ export function TopBar({
 }) {
   const { update, snapshot } = useStore();
   const [maximized, setMaximized] = useState(false);
+  const navRef = useRef<HTMLElement | null>(null);
+  const linkRefs = useRef<Partial<Record<Route, HTMLButtonElement | null>>>({});
+  const [indicator, setIndicator] = useState<{ top: number; height: number; ready: boolean; animated: boolean }>({
+    top: 0,
+    height: 34,
+    ready: false,
+    animated: false,
+  });
+
+  useLayoutEffect(() => {
+    const btn = linkRefs.current[route];
+    if (!btn) return;
+    setIndicator((prev) => ({
+      top: btn.offsetTop,
+      height: btn.offsetHeight,
+      ready: true,
+      animated: prev.ready,
+    }));
+  }, [route]);
 
   useEffect(() => {
     const onResize = () => { void api.windowControl("state").then(setMaximized).catch(() => {}); };
@@ -95,9 +114,18 @@ export function TopBar({
       </button>
     </header>
     <aside className="sidebar">
-      <nav className="sidebar__nav" aria-label="Primary">
+      <nav className="sidebar__nav" aria-label="Primary" ref={navRef}>
+        <span
+          className={`sidebar__indicator${indicator.ready ? " is-ready" : ""}${indicator.animated ? " is-animated" : ""}`}
+          style={{
+            transform: `translate3d(0, ${indicator.top}px, 0)`,
+            height: `${indicator.height}px`,
+          }}
+          aria-hidden="true"
+        />
         {LINKS.map((link) => {
           return <button key={link.id} type="button"
+            ref={(el) => { linkRefs.current[link.id] = el; }}
             className={`navlink${route === link.id ? " is-active" : ""}`}
             aria-current={route === link.id ? "page" : undefined}
             onClick={() => onNavigate(link.id)}>

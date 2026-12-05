@@ -196,6 +196,10 @@ fn lowpass(buf: &mut [f32], cutoff_hz: f64) {
 /// Subtle multi-tap early reflections so tones sit in a natural quiet room
 /// instead of sounding dry and synthetic.
 fn add_room_air(buf: &mut Vec<f32>, wet: f32) {
+    add_room_air_ms(buf, wet, 120);
+}
+
+fn add_room_air_ms(buf: &mut Vec<f32>, wet: f32, tail_ms: u64) {
     if buf.is_empty() || wet <= 0.0 {
         return;
     }
@@ -205,10 +209,13 @@ fn add_room_air(buf: &mut Vec<f32>, wet: f32) {
         (58, 0.16 * wet),
         (86, 0.09 * wet),
     ];
-    let tail_samples = (SR as u64 * 120 / 1000) as usize;
+    let tail_samples = (SR as u64 * tail_ms / 1000) as usize;
     let dry = buf.clone();
     buf.resize(dry.len() + tail_samples, 0.0);
     for (delay_ms, gain) in taps {
+        if delay_ms > tail_ms {
+            continue;
+        }
         let offset = (SR as u64 * delay_ms / 1000) as usize;
         for (i, &s) in dry.iter().enumerate() {
             if offset + i < buf.len() {
@@ -264,46 +271,52 @@ fn mix_into(dst: &mut Vec<f32>, src: &[f32], offset_ms: u64, gain: f32) {
 // Acoustic voice builders
 // ---------------------------------------------------------------------------
 
-/// Warm felt-piano note: subtle dual-detuned fundamental + soft decaying 2nd harmonic.
+/// Warm muted felt-piano note: intimate low-mid dual-detuned fundamental + soft decaying 2nd harmonic.
 fn felt_note(freq: f64, ms: u64, attack_secs: f64, decay_tau: f64) -> Vec<f32> {
     render(ms, |t| {
-        let body = 0.55 * sine(freq, t) + 0.45 * sine(freq + 0.45, t);
-        let warmth = 0.16 * sine(freq * 2.0, t) * expdec(t, decay_tau * 0.42);
-        let hammer = 0.04 * sine(freq * 3.0, t) * expdec(t, 0.032);
-        (body + warmth + hammer) * soft_env(t, attack_secs, decay_tau)
+        let body = 0.56 * sine(freq, t) + 0.44 * sine(freq + 0.35, t);
+        let warmth = 0.14 * sine(freq * 2.0, t) * expdec(t, decay_tau * 0.38);
+        let felt_thump = 0.03 * sine(freq * 3.0, t) * expdec(t, 0.025);
+        (body + warmth + felt_thump) * soft_env(t, attack_secs, decay_tau)
     })
 }
 
-/// Silky Rhodes electric-piano note: smooth body + subtle bell tine + gentle tremolo glow.
-fn rhodes_note(freq: f64, ms: u64, decay_tau: f64) -> Vec<f32> {
+/// Lush velvet ambient pad voice: slow breathy swell with soft chorus shimmer (zero struck attack).
+fn velvet_pad_note(freq: f64, ms: u64, attack_secs: f64, decay_tau: f64) -> Vec<f32> {
     render(ms, |t| {
-        let glow = 0.94 + 0.06 * sine(3.4, t);
-        let fundamental = 0.56 * sine(freq, t) + 0.44 * sine(freq + 0.55, t);
-        let tine = 0.20 * sine(freq * 2.0, t) * expdec(t, decay_tau * 0.35)
-            + 0.07 * sine(freq * 3.0, t) * expdec(t, 0.045);
-        (fundamental + tine) * glow * soft_env(t, 0.016, decay_tau)
+        let shimmer = 0.93 + 0.07 * sine(2.2, t);
+        let choir = 0.44 * sine(freq, t)
+            + 0.29 * sine(freq - 0.65, t)
+            + 0.27 * sine(freq + 0.72, t);
+        let sub = 0.15 * tri(freq * 0.5, t) * expdec(t, decay_tau * 1.15);
+        let silk = 0.09 * sine(freq * 2.0, t) * expdec(t, decay_tau * 0.65);
+        // Slow raised-cosine bloom into a warm floating tail.
+        let bloom = smooth_attack(t, attack_secs);
+        let release = expdec((t - attack_secs * 0.6).max(0.0), decay_tau);
+        (choir + sub + silk) * shimmer * bloom * release
     })
 }
 
-/// Delicate celesta / water-glass note in the pleasant mid-high sweet spot (never shrill).
-fn celesta_note(freq: f64, ms: u64, decay_tau: f64) -> Vec<f32> {
+/// Translucent kalimba / water-crystal droplet: crisp delicate pluck with airy glass harmonic.
+fn crystal_drop(freq: f64, ms: u64, decay_tau: f64) -> Vec<f32> {
     render(ms, |t| {
-        let body = 0.58 * sine(freq, t) + 0.42 * sine(freq + 0.7, t);
-        let overtone = 0.18 * sine(freq * 2.0, t) * expdec(t, decay_tau * 0.32)
-            + 0.05 * sine(freq * 3.0, t) * expdec(t, 0.040);
-        (body + overtone) * soft_env(t, 0.010, decay_tau)
+        let body = 0.60 * sine(freq, t) + 0.40 * sine(freq + 0.85, t);
+        // Subtle vibraphone/glass modal overtone (2.756x) that sparkles briefly without harshness.
+        let air = 0.11 * sine(freq * 2.0, t) * expdec(t, decay_tau * 0.36)
+            + 0.045 * sine(freq * 2.756, t) * expdec(t, 0.024);
+        (body + air) * soft_env(t, 0.0045, decay_tau)
     })
 }
 
-/// Physical muted woodblock / bamboo tap: fast natural membrane settle, never beepy.
+/// Refined tactile rosewood / muted marimba tap: clean hollow body with smooth pitch settle.
 fn wood_tap(body_hz: f64, ms: u64) -> Vec<f32> {
     render(ms, |t| {
-        // Exponential pitch settle from +14% down to body_hz over ~7ms (like struck wood).
-        let tau_p = 0.007;
-        let phase = 2.0 * PI * (body_hz * t + body_hz * 0.14 * tau_p * (1.0 - (-t / tau_p).exp()));
-        let body = phase.sin() * expdec(t, 0.017);
-        let knock = 0.22 * sine(body_hz * 2.42, t) * expdec(t, 0.0055);
-        (body + knock) * smooth_attack(t, 0.0018)
+        let tau_p = 0.0055;
+        let phase = 2.0 * PI * (body_hz * t + body_hz * 0.11 * tau_p * (1.0 - (-t / tau_p).exp()));
+        let body = phase.sin() * expdec(t, 0.022);
+        let cavity = 0.24 * sine(body_hz * 1.58, t) * expdec(t, 0.011);
+        let mallet = 0.11 * sine(body_hz * 2.85, t) * expdec(t, 0.0038);
+        (body + cavity + mallet) * smooth_attack(t, 0.0014)
     })
 }
 
@@ -335,189 +348,200 @@ fn classic_chime(event: SoundEvent) -> Chime {
     }
 }
 
-/// Calm (Default): soft felt piano notes in warm D-major pentatonic — never startling.
+/// Calm (Default): intimate muted felt piano in warm C-major — soft, cozy, never startling.
 fn synth_calm(event: SoundEvent) -> Vec<f32> {
     let mut buf = Vec::new();
     let peak = match event {
         SoundEvent::AgentStart => {
-            // Soft warm D4 -> A4 open fifth bloom.
-            mix_into(&mut buf, &felt_note(293.66, 460, 0.028, 0.22), 0, 1.0);
-            mix_into(&mut buf, &felt_note(440.00, 560, 0.032, 0.26), 115, 0.85);
+            // Intimate warm C4 -> G4 felt-piano fifth.
+            mix_into(&mut buf, &felt_note(261.63, 460, 0.030, 0.23), 0, 1.0);
+            mix_into(&mut buf, &felt_note(392.00, 560, 0.034, 0.26), 135, 0.84);
             0.30
         }
         SoundEvent::AgentFinish => {
-            // Soft settling A4 -> F#4 -> D4 felt cadence.
-            mix_into(&mut buf, &felt_note(440.00, 360, 0.024, 0.18), 0, 0.86);
-            mix_into(&mut buf, &felt_note(369.99, 400, 0.026, 0.20), 105, 0.88);
-            mix_into(&mut buf, &felt_note(293.66, 580, 0.030, 0.28), 210, 1.0);
+            // Soft settling G4 -> E4 -> C4 felt cadence.
+            mix_into(&mut buf, &felt_note(392.00, 350, 0.026, 0.18), 0, 0.84);
+            mix_into(&mut buf, &felt_note(329.63, 390, 0.028, 0.20), 115, 0.88);
+            mix_into(&mut buf, &felt_note(261.63, 560, 0.032, 0.28), 230, 1.0);
             0.30
         }
         SoundEvent::CommandStart => {
-            // Warm E4 -> B4 open fifth.
-            mix_into(&mut buf, &felt_note(329.63, 420, 0.024, 0.20), 0, 1.0);
-            mix_into(&mut buf, &felt_note(493.88, 520, 0.028, 0.24), 105, 0.82);
+            // Warm D4 -> A4 open fifth.
+            mix_into(&mut buf, &felt_note(293.66, 420, 0.026, 0.21), 0, 1.0);
+            mix_into(&mut buf, &felt_note(440.00, 520, 0.030, 0.24), 120, 0.82);
             0.30
         }
         SoundEvent::CommandEnd => {
-            // Gentle resolving B4 -> E4.
-            mix_into(&mut buf, &felt_note(493.88, 360, 0.024, 0.18), 0, 0.82);
-            mix_into(&mut buf, &felt_note(329.63, 540, 0.028, 0.26), 115, 1.0);
+            // Gentle resolving A4 -> D4.
+            mix_into(&mut buf, &felt_note(440.00, 350, 0.026, 0.18), 0, 0.82);
+            mix_into(&mut buf, &felt_note(293.66, 540, 0.030, 0.26), 125, 1.0);
             0.30
         }
         SoundEvent::PreEndWarning => {
-            // Single tender warm F#4 felt note.
-            mix_into(&mut buf, &felt_note(369.99, 540, 0.036, 0.25), 0, 1.0);
+            // Single tender warm E4 felt note.
+            mix_into(&mut buf, &felt_note(329.63, 540, 0.038, 0.25), 0, 1.0);
             0.26
         }
         SoundEvent::BatteryLow => {
-            // Gentle muted low D3 -> A2.
-            mix_into(&mut buf, &felt_note(196.00, 420, 0.030, 0.20), 0, 0.95);
-            mix_into(&mut buf, &felt_note(146.83, 580, 0.035, 0.27), 180, 1.0);
+            // Gentle muted low G3 -> C3.
+            mix_into(&mut buf, &felt_note(196.00, 420, 0.032, 0.20), 0, 0.95);
+            mix_into(&mut buf, &felt_note(130.81, 580, 0.036, 0.27), 185, 1.0);
             0.32
         }
     };
-    add_room_air(&mut buf, 0.22);
-    lowpass(&mut buf, 1150.0);
+    add_room_air(&mut buf, 0.20);
+    lowpass(&mut buf, 920.0);
     normalize(&mut buf, peak);
-    apply_edges_ms(&mut buf, 10.0, 45.0);
+    apply_edges_ms(&mut buf, 10.0, 48.0);
     buf
 }
 
-/// Smooth: silky rolled Rhodes electric-piano intervals with a warm studio glow.
+/// Smooth: lush velvet ambient chordal swell — breathy and floating (distinct from struck piano).
 fn synth_smooth(event: SoundEvent) -> Vec<f32> {
     let mut buf = Vec::new();
     let peak = match event {
         SoundEvent::AgentStart => {
-            // Rolled C4 -> E4 -> G4 soft major triad.
-            mix_into(&mut buf, &rhodes_note(261.63, 480, 0.22), 0, 0.88);
-            mix_into(&mut buf, &rhodes_note(329.63, 480, 0.23), 70, 0.92);
-            mix_into(&mut buf, &rhodes_note(392.00, 560, 0.27), 140, 1.0);
-            0.34
+            // Floating Fmaj9 velvet pad chord blooming as one warm wave.
+            mix_into(&mut buf, &velvet_pad_note(174.61, 680, 0.085, 0.30), 0, 0.72);
+            mix_into(&mut buf, &velvet_pad_note(261.63, 700, 0.090, 0.31), 18, 0.90);
+            mix_into(&mut buf, &velvet_pad_note(392.00, 720, 0.095, 0.32), 38, 0.82);
+            mix_into(&mut buf, &velvet_pad_note(440.00, 720, 0.105, 0.32), 56, 0.68);
+            0.32
         }
         SoundEvent::AgentFinish => {
-            // Soft settling G4 -> D4 -> C4.
-            mix_into(&mut buf, &rhodes_note(392.00, 380, 0.18), 0, 0.86);
-            mix_into(&mut buf, &rhodes_note(293.66, 400, 0.20), 85, 0.90);
-            mix_into(&mut buf, &rhodes_note(261.63, 560, 0.27), 170, 1.0);
-            0.34
+            // Soft sus4 -> major velvet exhale.
+            mix_into(&mut buf, &velvet_pad_note(293.66, 460, 0.065, 0.20), 0, 0.78);
+            mix_into(&mut buf, &velvet_pad_note(392.00, 460, 0.065, 0.20), 14, 0.72);
+            mix_into(&mut buf, &velvet_pad_note(261.63, 660, 0.085, 0.30), 150, 0.95);
+            mix_into(&mut buf, &velvet_pad_note(329.63, 660, 0.090, 0.30), 165, 0.76);
+            0.32
         }
         SoundEvent::CommandStart => {
-            // Silky F4 -> C5 lift.
-            mix_into(&mut buf, &rhodes_note(349.23, 420, 0.20), 0, 0.95);
-            mix_into(&mut buf, &rhodes_note(523.25, 520, 0.25), 95, 0.88);
-            0.34
+            // Open G-add9 ambient lift.
+            mix_into(&mut buf, &velvet_pad_note(196.00, 620, 0.075, 0.26), 0, 0.78);
+            mix_into(&mut buf, &velvet_pad_note(293.66, 650, 0.085, 0.28), 24, 0.90);
+            mix_into(&mut buf, &velvet_pad_note(493.88, 660, 0.095, 0.29), 48, 0.66);
+            0.32
         }
         SoundEvent::CommandEnd => {
-            // Silky C5 -> G4 release.
-            mix_into(&mut buf, &rhodes_note(523.25, 360, 0.18), 0, 0.86);
-            mix_into(&mut buf, &rhodes_note(392.00, 520, 0.26), 100, 1.0);
-            0.34
+            // Gentle descending velvet settle.
+            mix_into(&mut buf, &velvet_pad_note(392.00, 460, 0.065, 0.20), 0, 0.78);
+            mix_into(&mut buf, &velvet_pad_note(293.66, 620, 0.080, 0.28), 120, 0.92);
+            mix_into(&mut buf, &velvet_pad_note(196.00, 640, 0.085, 0.29), 135, 0.80);
+            0.32
         }
         SoundEvent::PreEndWarning => {
-            // Delicate A4 -> G4 warm nudge.
-            mix_into(&mut buf, &rhodes_note(440.00, 340, 0.16), 0, 0.84);
-            mix_into(&mut buf, &rhodes_note(392.00, 480, 0.22), 115, 0.92);
-            0.28
+            // Soft breathing warm third swell.
+            mix_into(&mut buf, &velvet_pad_note(261.63, 600, 0.095, 0.26), 0, 0.88);
+            mix_into(&mut buf, &velvet_pad_note(329.63, 600, 0.105, 0.26), 24, 0.72);
+            0.27
         }
         SoundEvent::BatteryLow => {
-            // Warm Rhodes E3 -> C3 low cadence.
-            mix_into(&mut buf, &rhodes_note(220.00, 420, 0.20), 0, 0.92);
-            mix_into(&mut buf, &rhodes_note(164.81, 580, 0.28), 165, 1.0);
-            0.36
+            // Deep warm cello-like velvet swell.
+            mix_into(&mut buf, &velvet_pad_note(196.00, 520, 0.080, 0.24), 0, 0.86);
+            mix_into(&mut buf, &velvet_pad_note(130.81, 680, 0.095, 0.30), 150, 1.0);
+            0.34
         }
     };
-    add_room_air(&mut buf, 0.24);
-    lowpass(&mut buf, 1450.0);
+    add_room_air(&mut buf, 0.30);
+    lowpass(&mut buf, 1200.0);
     normalize(&mut buf, peak);
-    apply_edges_ms(&mut buf, 8.0, 42.0);
+    apply_edges_ms(&mut buf, 14.0, 56.0);
     buf
 }
 
-/// Crystal: airy celesta bell tones in a pleasant mid-high sweet spot (light, never shrill).
+/// Crystal: delicate translucent 3-note kalimba/water-chime cascades (distinct from Classic's heavy bell).
 fn synth_crystal(event: SoundEvent) -> Vec<f32> {
     let mut buf = Vec::new();
     let peak = match event {
         SoundEvent::AgentStart => {
-            // Airy D5 -> A5 shimmer.
-            mix_into(&mut buf, &celesta_note(587.33, 420, 0.19), 0, 1.0);
-            mix_into(&mut buf, &celesta_note(880.00, 520, 0.23), 90, 0.78);
-            0.32
+            // Delicate sparkling upward E5 -> B5 -> F#6 crystal arpeggio.
+            mix_into(&mut buf, &crystal_drop(659.25, 340, 0.14), 0, 0.95);
+            mix_into(&mut buf, &crystal_drop(987.77, 380, 0.16), 65, 0.78);
+            mix_into(&mut buf, &crystal_drop(1479.98, 460, 0.20), 130, 0.54);
+            0.29
         }
         SoundEvent::AgentFinish => {
-            // Gentle falling A5 -> F#5 -> D5 dewdrop.
-            mix_into(&mut buf, &celesta_note(880.00, 320, 0.15), 0, 0.72);
-            mix_into(&mut buf, &celesta_note(739.99, 360, 0.17), 85, 0.84);
-            mix_into(&mut buf, &celesta_note(587.33, 520, 0.24), 175, 1.0);
-            0.32
+            // Graceful falling F#6 -> B5 -> E5 dewdrop cascade.
+            mix_into(&mut buf, &crystal_drop(1479.98, 280, 0.12), 0, 0.52);
+            mix_into(&mut buf, &crystal_drop(987.77, 340, 0.15), 68, 0.76);
+            mix_into(&mut buf, &crystal_drop(659.25, 480, 0.21), 138, 1.0);
+            0.29
         }
         SoundEvent::CommandStart => {
-            // Clean celesta E5 -> B5 pair.
-            mix_into(&mut buf, &celesta_note(659.25, 380, 0.17), 0, 0.96);
-            mix_into(&mut buf, &celesta_note(987.77, 460, 0.20), 85, 0.72);
-            0.32
+            // Translucent D5 -> A5 -> E6 wind-chime triad.
+            mix_into(&mut buf, &crystal_drop(587.33, 320, 0.13), 0, 0.95);
+            mix_into(&mut buf, &crystal_drop(880.00, 360, 0.15), 58, 0.78);
+            mix_into(&mut buf, &crystal_drop(1318.51, 440, 0.19), 116, 0.56);
+            0.29
         }
         SoundEvent::CommandEnd => {
-            // Soft B5 -> E5 fade.
-            mix_into(&mut buf, &celesta_note(987.77, 300, 0.14), 0, 0.72);
-            mix_into(&mut buf, &celesta_note(659.25, 480, 0.22), 95, 1.0);
-            0.32
+            // Falling E6 -> A5 -> D5 crystal release.
+            mix_into(&mut buf, &crystal_drop(1318.51, 260, 0.11), 0, 0.54);
+            mix_into(&mut buf, &crystal_drop(880.00, 320, 0.14), 62, 0.76);
+            mix_into(&mut buf, &crystal_drop(587.33, 460, 0.20), 126, 1.0);
+            0.29
         }
         SoundEvent::PreEndWarning => {
-            // Single delicate G5 glass chime.
-            mix_into(&mut buf, &celesta_note(783.99, 480, 0.21), 0, 1.0);
-            0.27
+            // Paired airy G5 -> D6 shimmer.
+            mix_into(&mut buf, &crystal_drop(783.99, 340, 0.15), 0, 0.92);
+            mix_into(&mut buf, &crystal_drop(1174.66, 420, 0.18), 85, 0.62);
+            0.26
         }
         SoundEvent::BatteryLow => {
-            // Mellow hollow glass D4 -> A3.
-            mix_into(&mut buf, &celesta_note(329.63, 380, 0.18), 0, 0.92);
-            mix_into(&mut buf, &celesta_note(246.94, 520, 0.25), 155, 1.0);
-            0.34
+            // Mellow hollow glass E4 -> B3.
+            mix_into(&mut buf, &crystal_drop(329.63, 380, 0.17), 0, 0.92);
+            mix_into(&mut buf, &crystal_drop(246.94, 520, 0.24), 150, 1.0);
+            0.31
         }
     };
-    add_room_air(&mut buf, 0.26);
-    lowpass(&mut buf, 2200.0);
+    add_room_air(&mut buf, 0.30);
+    lowpass(&mut buf, 2900.0);
     normalize(&mut buf, peak);
-    apply_edges_ms(&mut buf, 6.0, 36.0);
+    apply_edges_ms(&mut buf, 4.0, 38.0);
     buf
 }
 
-/// Minimal: quiet tactile muted wooden taps (like macOS/Linear clicks — never beepy).
+/// Minimal: refined tactile rosewood micro-taps — crisp, warm, and ultra-brief.
 fn synth_minimal(event: SoundEvent) -> Vec<f32> {
     let mut buf = Vec::new();
     let peak = match event {
         SoundEvent::AgentStart => {
-            mix_into(&mut buf, &wood_tap(430.0, 80), 0, 1.0);
+            // Crisp rising double rosewood tap (light lead -> clean focus).
+            mix_into(&mut buf, &wood_tap(385.0, 66), 0, 0.72);
+            mix_into(&mut buf, &wood_tap(515.0, 72), 44, 1.0);
             0.30
         }
         SoundEvent::AgentFinish => {
-            mix_into(&mut buf, &wood_tap(315.0, 88), 0, 1.0);
+            // Single warm settling rosewood tap.
+            mix_into(&mut buf, &wood_tap(325.0, 86), 0, 1.0);
             0.30
         }
         SoundEvent::CommandStart => {
-            mix_into(&mut buf, &wood_tap(420.0, 72), 0, 0.85);
-            mix_into(&mut buf, &wood_tap(530.0, 76), 62, 1.0);
+            mix_into(&mut buf, &wood_tap(435.0, 64), 0, 0.78);
+            mix_into(&mut buf, &wood_tap(585.0, 70), 48, 1.0);
             0.30
         }
         SoundEvent::CommandEnd => {
-            mix_into(&mut buf, &wood_tap(440.0, 72), 0, 0.85);
-            mix_into(&mut buf, &wood_tap(320.0, 82), 62, 1.0);
+            mix_into(&mut buf, &wood_tap(465.0, 64), 0, 0.80);
+            mix_into(&mut buf, &wood_tap(330.0, 78), 52, 1.0);
             0.30
         }
         SoundEvent::PreEndWarning => {
-            mix_into(&mut buf, &wood_tap(370.0, 70), 0, 0.88);
-            mix_into(&mut buf, &wood_tap(370.0, 70), 82, 0.65);
+            mix_into(&mut buf, &wood_tap(380.0, 64), 0, 0.88);
+            mix_into(&mut buf, &wood_tap(380.0, 64), 76, 0.62);
             0.26
         }
         SoundEvent::BatteryLow => {
-            mix_into(&mut buf, &wood_tap(235.0, 88), 0, 0.92);
-            mix_into(&mut buf, &wood_tap(185.0, 102), 105, 1.0);
+            mix_into(&mut buf, &wood_tap(240.0, 84), 0, 0.92);
+            mix_into(&mut buf, &wood_tap(180.0, 96), 95, 1.0);
             0.34
         }
     };
-    add_room_air(&mut buf, 0.12);
-    lowpass(&mut buf, 1150.0);
+    add_room_air_ms(&mut buf, 0.11, 70);
+    lowpass(&mut buf, 1500.0);
     normalize(&mut buf, peak);
-    apply_edges_ms(&mut buf, 2.0, 16.0);
+    apply_edges_ms(&mut buf, 1.5, 14.0);
     buf
 }
 

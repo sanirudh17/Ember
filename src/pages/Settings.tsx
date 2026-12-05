@@ -12,10 +12,10 @@ import { useReady, useStore } from "../lib/store";
 import type { CliInstallStatus, SoundPreset, Theme } from "../types";
 
 const SOUND_PRESETS: { value: SoundPreset; label: string; hint: string }[] = [
-  { value: "calm", label: "Calm", hint: "Soft felt piano — warm and unhurried." },
-  { value: "smooth", label: "Smooth", hint: "Silky Rhodes notes with a gentle glow." },
-  { value: "crystal", label: "Crystal", hint: "Airy celesta chimes, light and clear." },
-  { value: "minimal", label: "Minimal", hint: "Quiet wooden tap — subtle and brief." },
+  { value: "calm", label: "Calm", hint: "Warm felt piano — soft and unhurried." },
+  { value: "smooth", label: "Smooth", hint: "Velvet ambient swell — lush and gentle." },
+  { value: "crystal", label: "Crystal", hint: "Delicate crystal chimes — light and airy." },
+  { value: "minimal", label: "Minimal", hint: "Crisp wooden tap — subtle and brief." },
   { value: "classic", label: "Classic", hint: "Original Ember chimes." },
   { value: "silent", label: "Silent", hint: "Notifications only, no sound." },
 ];
@@ -293,11 +293,12 @@ export function SettingsPage() {
             </div>
             <div className="preset-controls" ref={presetDropdownRef}>
               {activePreset.value !== "silent" && (
-                <Button
-                  variant="ghost"
-                  size="sm"
+                <button
+                  type="button"
+                  className="preset-preview-btn"
                   disabled={!settings.notifications.sounds_enabled}
                   title={`Preview ${activePreset.label}`}
+                  aria-label={`Preview ${activePreset.label}`}
                   onClick={() =>
                     void api.previewSoundPreset(
                       activePreset.value,
@@ -306,11 +307,8 @@ export function SettingsPage() {
                     )
                   }
                 >
-                  <span className="preset-preview-label">
-                    <Volume2 size={13} aria-hidden="true" />
-                    Preview
-                  </span>
-                </Button>
+                  <Volume2 size={14} aria-hidden="true" />
+                </button>
               )}
               <button
                 type="button"

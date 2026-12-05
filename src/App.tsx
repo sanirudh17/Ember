@@ -30,10 +30,21 @@ function routeFromLocation(): Route {
 
 export function App() {
   const { snapshot, settings, loading, error, reload } = useStore();
-  const [route, setRoute] = useState<Route>(routeFromLocation);
+  const [route, setRouteState] = useState<Route>(routeFromLocation);
+  const [routeMotion, setRouteMotion] = useState<"none" | "down" | "up">("none");
   const contentRef = useRef<HTMLDivElement | null>(null);
   const ready = Boolean(snapshot && settings);
   const revealed = useRef(false);
+
+  const setRoute = (next: Route) => {
+    setRouteState((prev) => {
+      if (prev === next) return prev;
+      const fromIdx = ROUTES.indexOf(prev);
+      const toIdx = ROUTES.indexOf(next);
+      setRouteMotion(toIdx > fromIdx ? "down" : "up");
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (!IS_TAURI || revealed.current || (!ready && loading)) return;
@@ -124,13 +135,22 @@ export function App() {
             )
           ) : (
             <ErrorBoundary>
-              <div className="route-pane" hidden={route !== "awake"}>
+              <div
+                className={`route-pane${route === "awake" && routeMotion !== "none" ? ` route-pane--enter-${routeMotion}` : ""}`}
+                hidden={route !== "awake"}
+              >
                 <HomePage onViewAgents={() => setRoute("agents")} />
               </div>
-              <div className="route-pane" hidden={route !== "agents"}>
+              <div
+                className={`route-pane${route === "agents" && routeMotion !== "none" ? ` route-pane--enter-${routeMotion}` : ""}`}
+                hidden={route !== "agents"}
+              >
                 <AgentsPage />
               </div>
-              <div className="route-pane" hidden={route !== "settings"}>
+              <div
+                className={`route-pane${route === "settings" && routeMotion !== "none" ? ` route-pane--enter-${routeMotion}` : ""}`}
+                hidden={route !== "settings"}
+              >
                 <SettingsPage />
               </div>
             </ErrorBoundary>
