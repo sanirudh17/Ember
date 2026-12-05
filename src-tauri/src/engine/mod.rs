@@ -8,6 +8,7 @@
 //!
 //! Nothing in here talks to Tauri, so all of the interesting logic is testable.
 
+pub mod command_hold;
 pub mod decision;
 pub mod manual;
 pub mod snapshot;
@@ -25,6 +26,9 @@ use crate::lid::{self, LidHold, RealPowerApi};
 use crate::power::{self, SleepBlocker};
 use crate::settings::{GRACE_SECS, STALE_TIMEOUT_MIN, Settings};
 
+pub use command_hold::{
+    CommandHold, CommandHolds, DEFAULT_COMMAND_HOLD_SECS, EndOutcome, MAX_COMMAND_HOLD_SECS,
+};
 pub use decision::{DecisionInput, Guard, Guards};
 pub use manual::{Manual, ManualMode, PRESETS_MIN, clock, preset_label};
 pub use snapshot::*;
@@ -98,6 +102,7 @@ pub struct Engine {
     pub detector: ProcessDetector,
     harness: crate::agents::harness::HarnessReader,
     pub manual: Manual,
+    pub command_holds: CommandHolds,
     pub paused: bool,
     pub paused_until_unix: Option<u64>,
     /// Set whenever something changed outside `tick` and the UI must be told.
@@ -130,6 +135,9 @@ pub struct Engine {
     /// the OS. Production never sets it; it exists so the manual countdown and
     /// the 1 Hz emit budget can be exercised deterministically.
     pub unix_override: Option<u64>,
+    /// Test seam: when set, `--pid` liveness checks for command holds consult
+    /// this set instead of Win32 `OpenProcess`.
+    pub pid_alive_override: Option<HashSet<u32>>,
 
     pub battery: BatteryStatus,
     battery_at: Option<Instant>,
@@ -173,6 +181,7 @@ impl Engine {
             detector: ProcessDetector::new(),
             harness: crate::agents::harness::HarnessReader::default(),
             manual: Manual::default(),
+            command_holds: CommandHolds::new(),
             paused: false,
             paused_until_unix: None,
             dirty: true,
@@ -190,6 +199,7 @@ impl Engine {
             lid_cap_hours: 6,
             process_detection: true,
             unix_override: None,
+            pid_alive_override: None,
             battery,
             battery_at: Some(now),
             process_at: None,
@@ -461,6 +471,91 @@ impl Engine {
         self.dirty = true;
     }
 
+    // -----------------------------------------------------------------------
+    // Command holds (CLI / script source)
+    // -----------------------------------------------------------------------
+
+    /// Start a new independent command hold. Never cancels or replaces manual
+    /// or agent holds.
+    pub fn start_command_hold(
+        &mut self,
+        duration_secs: Option<u64>,
+        label: Option<&str>,
+        pid: Option<u32>,
+        connection_bound: bool,
+    ) -> Result<CommandHold, String> {
+        let pid_birth = if let Some(p) = pid {
+            if let Some(ref alive_set) = self.pid_alive_override {
+                if !alive_set.contains(&p) {
+                    return Err(format!("Process {p} is not running."));
+                }
+                None
+            } else {
+                let birth = command_hold::query_process_alive_birth(p)
+                    .ok_or_else(|| format!("Process {p} is not running."))?;
+                Some(birth)
+            }
+        } else {
+            None
+        };
+
+        let now_u = self.clock_now();
+        let hold = self.command_holds.start(
+            now_u,
+            duration_secs,
+            label,
+            pid,
+            pid_birth,
+            connection_bound,
+        )?;
+        self.dirty = true;
+        crate::log::append(
+            "CLI",
+            &format!(
+                "command hold started: id={} label={:?} dur={}s pid={:?} conn={}",
+                hold.id, hold.label, hold.total_secs, hold.pid, hold.connection_bound
+            ),
+        );
+        Ok(hold)
+    }
+
+    /// Extend an existing command hold.
+    pub fn extend_command_hold(
+        &mut self,
+        id: Option<&str>,
+        add_secs: u64,
+    ) -> Result<CommandHold, String> {
+        let now_u = self.clock_now();
+        let hold = self.command_holds.extend(now_u, id, add_secs)?;
+        self.dirty = true;
+        crate::log::append(
+            "CLI",
+            &format!(
+                "command hold extended: id={} label={:?} +{}s remaining={}s",
+                hold.id,
+                hold.label,
+                add_secs,
+                hold.remaining(now_u)
+            ),
+        );
+        Ok(hold)
+    }
+
+    /// End one or all command holds. Never cancels manual or agent holds.
+    pub fn end_command_hold(&mut self, id: Option<&str>, all: bool) -> EndOutcome {
+        let outcome = self.command_holds.end(id, all);
+        if !outcome.ended.is_empty() {
+            for hold in &outcome.ended {
+                crate::log::append(
+                    "CLI",
+                    &format!("command hold ended: id={} label={:?}", hold.id, hold.label),
+                );
+            }
+            self.dirty = true;
+        }
+        outcome
+    }
+
     /// Pause releases everything, including a running manual session.
     pub fn set_paused(&mut self, paused: bool) {
         if paused && !self.paused {
@@ -615,7 +710,10 @@ impl Engine {
         // Install/detection state touches the disk (PATH walks, config file
         // reads): poll fast only while something is actually working; when
         // fully idle the drift is invisible and the idle cost matters.
-        let info_interval = if self.manual.active || self.registry.any_working(|_| true) {
+        let info_interval = if self.manual.active
+            || self.command_holds.is_active()
+            || self.registry.any_working(|_| true)
+        {
             AGENT_INFO_POLL
         } else {
             AGENT_INFO_IDLE_POLL
@@ -654,6 +752,27 @@ impl Engine {
             self.manual.stop();
         }
 
+        let pid_override = self.pid_alive_override.clone();
+        let expired_commands = self.command_holds.prune(now_u, |pid, birth| {
+            if let Some(ref set) = pid_override {
+                set.contains(&pid)
+            } else {
+                command_hold::is_pid_alive(pid, birth)
+            }
+        });
+        if !expired_commands.is_empty() {
+            for hold in &expired_commands {
+                crate::log::append(
+                    "CLI",
+                    &format!(
+                        "command hold expired/pruned: id={} label={:?}",
+                        hold.id, hold.label
+                    ),
+                );
+            }
+            self.dirty = true;
+        }
+
         // --- decision -----------------------------------------------------
         let grace = Duration::from_secs(self.grace_secs);
         let agents_working = {
@@ -666,6 +785,7 @@ impl Engine {
             true
         } else if (self.hold_started_at.is_some() || self.user_visible_engaged)
             && !self.last.manual.active
+            && self.last.command_holds.is_empty()
         {
             let dark_since = *self.agent_dark_since.get_or_insert(now);
             now.duration_since(dark_since) < RELEASE_FLOOR
@@ -673,17 +793,25 @@ impl Engine {
             self.agent_dark_since = None;
             false
         };
-        let base_want =
-            self.manual.active || (self.settings.watching && !self.paused && agent_signal);
+        let command_active = self.command_holds.is_active();
+        let decision = DecisionInput {
+            manual_active: self.manual.active,
+            command_active,
+            watching: self.settings.watching,
+            paused: self.paused,
+            agents_working: agent_signal,
+            guards: self.guards(false),
+        };
+        let base_want = decision.base_want();
 
-        let battery_blocked = self.guards(false).blocker().is_some();
+        let battery_blocked = decision.guards.blocker().is_some();
         let lid_cap_exceeded = self.lid_capped(now_u, base_want, battery_blocked);
         // The lid safety cap only retires the lid override (see
         // `should_release_lid`); it must never veto the keep-awake hold
         // itself, or a single long session would drop the hold while agents
         // are still working. Only battery guards stop the hold.
-        let blocker = self.guards(false).blocker();
-        let want = base_want && blocker.is_none();
+        let blocker = decision.guards.blocker();
+        let want = decision.want_awake();
 
         // Lid-proof can be gated on AC power. Unplugging restores the lid
         // action while the normal keep-awake hold continues; plugging back in
@@ -726,7 +854,11 @@ impl Engine {
             if self.hold_started_at.is_none() {
                 self.hold_started_at = Some(now);
             }
-            let reason = power::reason_string(self.manual.active, working_agents);
+            let reason = power::reason_string_with_commands(
+                self.manual.active,
+                working_agents,
+                self.command_holds.len(),
+            );
             // Manual holds always keep the display awake so Windows Modern Standby
             // (S0 Low Power Idle) cannot black out the screen and transition to
             // standby after VIDEOIDLE expires during unattended tasks like renders.
@@ -795,7 +927,7 @@ impl Engine {
 
         // --- transitions --------------------------------------------------
         let is_user_visible = if want {
-            if self.manual.active {
+            if self.manual.active || self.command_holds.is_active() {
                 true
             } else if let Some(started) = self.hold_started_at {
                 now.duration_since(started) >= VISIBILITY_HOLD_DELAY
@@ -824,7 +956,11 @@ impl Engine {
                 notifications.push(Notify::Engaged);
                 self.last_notified_at = Some(now);
             }
-            let reason = power::reason_string(self.manual.active, working_agents);
+            let reason = power::reason_string_with_commands(
+                self.manual.active,
+                working_agents,
+                self.command_holds.len(),
+            );
             let mut matched_pids: Vec<String> = self
                 .registry
                 .all_sessions()
@@ -925,13 +1061,32 @@ impl Engine {
         let paused_countdown = paused_remaining_secs.map(clock);
 
         let title = snapshot::taskbar_title(engaged, self.paused, working_agents);
-        let reason = snapshot::reason_line(
+        let reason = snapshot::reason_line_with_commands(
             engaged,
             self.paused,
             self.manual.active,
             working_agents,
+            self.command_holds.len(),
             self.settings.watching,
         );
+        let command_holds: Vec<CommandHoldSnapshot> = self
+            .command_holds
+            .iter()
+            .map(|h| {
+                let remaining = h.remaining(now_u);
+                CommandHoldSnapshot {
+                    id: h.id.clone(),
+                    label: h.label.clone(),
+                    started_unix: h.started_unix,
+                    ends_unix: h.ends_unix,
+                    remaining_secs: remaining,
+                    total_secs: h.total_secs,
+                    countdown: clock(remaining),
+                    pid: h.pid,
+                    connection_bound: h.connection_bound,
+                }
+            })
+            .collect();
 
         let mut snapshot = Snapshot {
             unix_ms: now_u.saturating_mul(1_000),
@@ -958,6 +1113,7 @@ impl Engine {
                 "Idle".to_string()
             },
             title,
+            command_holds,
             battery: BatterySnapshot {
                 present: self.battery.present,
                 percent: self.battery.percent,
@@ -2178,5 +2334,142 @@ mod tests {
         assert!(!held.snapshot.paused);
         assert!(held.snapshot.manual.active);
         assert!(held.snapshot.engaged);
+    }
+
+    #[test]
+    fn command_hold_is_independent_of_manual_and_agent_holds() {
+        let mut e = engine();
+        e.settings.watching = true;
+        let t0 = Instant::now();
+        e.unix_override = Some(5_000);
+        freeze_battery(&mut e, t0);
+
+        // Start manual + agent + command hold together.
+        e.start_manual_secs(3_600);
+        e.registry.on_hook(
+            HookMessage {
+                agent: AgentId::ClaudeCode,
+                event: HookEvent::Working,
+                session_id: Some("coexist".into()),
+                cwd: None,
+                pid: None,
+                ts: 0,
+            },
+            t0,
+        );
+        let hold = e
+            .start_command_hold(Some(600), Some("npm run build"), None, false)
+            .unwrap();
+
+        let out = e.tick(t0);
+        assert!(out.snapshot.engaged);
+        assert!(out.snapshot.manual.active);
+        assert_eq!(out.snapshot.agents_working, 1);
+        assert_eq!(out.snapshot.command_holds.len(), 1);
+
+        // Ending the command hold leaves manual and agent holds active.
+        let end = e.end_command_hold(Some(&hold.id), false);
+        assert!(!end.already_ended);
+        let out = e.tick(t0 + Duration::from_secs(1));
+        assert!(out.snapshot.engaged);
+        assert!(out.snapshot.manual.active);
+        assert_eq!(out.snapshot.agents_working, 1);
+        assert!(out.snapshot.command_holds.is_empty());
+
+        // Start another command hold, then stop manual and agent: PC stays awake
+        // solely on the command hold, and releases only once the command hold ends.
+        let hold2 = e
+            .start_command_hold(Some(600), Some("deploy"), None, false)
+            .unwrap();
+        e.stop_manual();
+        e.registry.on_hook(
+            HookMessage {
+                agent: AgentId::ClaudeCode,
+                event: HookEvent::End,
+                session_id: Some("coexist".into()),
+                cwd: None,
+                pid: None,
+                ts: 0,
+            },
+            t0 + Duration::from_secs(2),
+        );
+        let out = e.tick(t0 + Duration::from_secs(2));
+        assert!(out.snapshot.engaged);
+        assert!(!out.snapshot.manual.active);
+        assert_eq!(out.snapshot.agents_working, 0);
+        assert_eq!(out.snapshot.command_holds.len(), 1);
+
+        e.end_command_hold(Some(&hold2.id), false);
+        let out = e.tick(t0 + Duration::from_secs(3));
+        assert!(!out.snapshot.engaged);
+        assert!(!e.sleep_blocker().is_engaged());
+    }
+
+    #[test]
+    fn command_hold_expires_on_timer_and_when_watched_pid_exits() {
+        let mut e = engine();
+        let t0 = Instant::now();
+        e.unix_override = Some(10_000);
+        e.pid_alive_override = Some(HashSet::from([4242]));
+        freeze_battery(&mut e, t0);
+
+        let timed = e
+            .start_command_hold(Some(120), Some("build"), None, false)
+            .unwrap();
+        let watched = e
+            .start_command_hold(Some(3_600), Some("server"), Some(4242), false)
+            .unwrap();
+        assert!(e.tick(t0).snapshot.engaged);
+        assert_eq!(e.command_holds.len(), 2);
+
+        // Timed hold expires at 10_120 while PID hold remains active.
+        e.unix_override = Some(10_120);
+        let out = e.tick(t0 + Duration::from_secs(1));
+        assert!(out.snapshot.engaged);
+        assert_eq!(out.snapshot.command_holds.len(), 1);
+        assert_eq!(out.snapshot.command_holds[0].id, watched.id);
+        assert!(e.command_holds.get(&timed.id).is_none());
+
+        // Watched PID exits -> command hold drops immediately.
+        e.pid_alive_override = Some(HashSet::new());
+        let out = e.tick(t0 + Duration::from_secs(2));
+        assert!(!out.snapshot.engaged);
+        assert!(out.snapshot.command_holds.is_empty());
+    }
+
+    #[test]
+    fn guards_and_pause_apply_to_command_holds() {
+        let mut e = engine();
+        let t0 = Instant::now();
+        e.unix_override = Some(20_000);
+        freeze_battery(&mut e, t0);
+        e.battery.present = true;
+        e.battery.percent = Some(80);
+        e.battery.plugged_in = false;
+
+        e.start_command_hold(Some(1_800), Some("cargo test"), None, false)
+            .unwrap();
+        assert!(e.tick(t0).snapshot.engaged);
+
+        // Battery drops below floor -> command hold is vetoed.
+        e.battery.percent = Some(10);
+        let low = e.tick(t0 + Duration::from_secs(1));
+        assert!(!low.snapshot.engaged);
+        assert_eq!(low.snapshot.blocker, Some(Guard::BatteryLow));
+
+        // Battery recovers, then Battery Saver turns on -> vetoed.
+        e.battery.percent = Some(80);
+        e.battery.saver_on = true;
+        let saver = e.tick(t0 + Duration::from_secs(2));
+        assert!(!saver.snapshot.engaged);
+        assert_eq!(saver.snapshot.blocker, Some(Guard::BatterySaver));
+
+        // Saver off -> resumes, then Pause releases everything.
+        e.battery.saver_on = false;
+        assert!(e.tick(t0 + Duration::from_secs(3)).snapshot.engaged);
+        e.set_paused(true);
+        let paused = e.tick(t0 + Duration::from_secs(4));
+        assert!(!paused.snapshot.engaged);
+        assert!(!e.sleep_blocker().is_engaged());
     }
 }

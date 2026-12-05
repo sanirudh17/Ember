@@ -429,7 +429,7 @@ pub fn should_confirm_close(ember: &Ember) -> bool {
     let Ok(engine) = ember.engine.lock() else {
         return false;
     };
-    engine.manual.active || engine.sleep_blocker().is_engaged()
+    engine.manual.active || engine.command_holds.is_active() || engine.sleep_blocker().is_engaged()
 }
 
 /// Agent ids in a stable, display-ready order.

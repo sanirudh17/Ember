@@ -230,12 +230,39 @@ impl Drop for SleepBlocker {
 
 /// Human-facing reason string shown in Reliability and used in the OS request.
 pub fn reason_string(manual: bool, agents_working: usize) -> String {
-    match (manual, agents_working) {
-        (true, 0) => "Ember: manual session".to_string(),
-        (false, 1) => "Ember: 1 coding agent working".to_string(),
-        (false, n) => format!("Ember: {n} coding agents working"),
-        (true, n) => format!("Ember: manual session + {n} agents working"),
+    reason_string_with_commands(manual, agents_working, 0)
+}
+
+/// Human-facing OS power request reason across all three hold sources.
+pub fn reason_string_with_commands(
+    manual: bool,
+    agents_working: usize,
+    command_holds: usize,
+) -> String {
+    if command_holds == 0 {
+        return match (manual, agents_working) {
+            (true, 0) => "Ember: manual session".to_string(),
+            (false, 1) => "Ember: 1 coding agent working".to_string(),
+            (false, n) => format!("Ember: {n} coding agents working"),
+            (true, n) => format!("Ember: manual session + {n} agents working"),
+        };
     }
+
+    let mut parts: Vec<String> = Vec::new();
+    if manual {
+        parts.push("manual session".to_string());
+    }
+    if agents_working == 1 {
+        parts.push("1 coding agent working".to_string());
+    } else if agents_working > 1 {
+        parts.push(format!("{agents_working} coding agents working"));
+    }
+    if command_holds == 1 {
+        parts.push("1 command hold".to_string());
+    } else {
+        parts.push(format!("{command_holds} command holds"));
+    }
+    format!("Ember: {}", parts.join(" + "))
 }
 
 #[cfg(test)]

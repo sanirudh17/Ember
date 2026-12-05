@@ -82,6 +82,7 @@ export const api = {
 
   hideWindow: () => call<void>("hide_window"),
   showWindow: () => call<void>("show_window"),
+  shouldRevealOnLaunch: () => call<boolean>("should_reveal_on_launch"),
   focusWindow: () => call<void>("focus_window"),
   resetWindow: () => call<void>("reset_window"),
   quitApp: () => call<void>("quit_app"),

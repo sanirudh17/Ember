@@ -1,13 +1,14 @@
 //! The one decision that matters, kept pure so it can be exhaustively tested.
 //!
 //! ```text
-//! want_awake = manual_active OR (watching AND NOT paused AND agents_working)
+//! want_awake = manual_active
+//!              OR (NOT paused AND (command_active OR (watching AND agents_working)))
 //!              then guards veto: battery low, battery saver, lid cap
 //! ```
 //!
-//! `paused` only appears in the agent term, exactly as specified. Pausing also
-//! stops the manual session at the moment it is pressed (see [`super::Engine::set_paused`]),
-//! which is why a paused Ember never holds the PC awake at all.
+//! Pausing also stops the manual session at the moment it is pressed (see
+//! [`super::Engine::set_paused`]) and gates both agent and command holds here,
+//! so a paused Ember never holds the PC awake at all.
 
 use serde::Serialize;
 
@@ -99,6 +100,7 @@ impl Guards {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct DecisionInput {
     pub manual_active: bool,
+    pub command_active: bool,
     pub watching: bool,
     pub paused: bool,
     pub agents_working: bool,
@@ -108,7 +110,8 @@ pub struct DecisionInput {
 impl DecisionInput {
     /// The ungated desire to stay awake.
     pub fn base_want(&self) -> bool {
-        self.manual_active || (self.watching && !self.paused && self.agents_working)
+        self.manual_active
+            || (!self.paused && (self.command_active || (self.watching && self.agents_working)))
     }
 
     /// `base_want` after the guardrails have had their say.
@@ -136,35 +139,40 @@ mod tests {
     fn want_awake_truth_table_without_guards() {
         let mut cas: u32 = 0;
         for manual_active in [false, true] {
-            for watching in [false, true] {
-                for paused in [false, true] {
-                    for agents_working in [false, true] {
-                        let input = DecisionInput {
-                            manual_active,
-                            watching,
-                            paused,
-                            agents_working,
-                            guards: clean_guards(),
-                        };
-                        let expected = manual_active || (watching && !paused && agents_working);
-                        assert_eq!(
-                            input.want_awake(),
-                            expected,
-                            "manual={manual_active} watching={watching} paused={paused} working={agents_working}"
-                        );
-                        cas += 1;
+            for command_active in [false, true] {
+                for watching in [false, true] {
+                    for paused in [false, true] {
+                        for agents_working in [false, true] {
+                            let input = DecisionInput {
+                                manual_active,
+                                command_active,
+                                watching,
+                                paused,
+                                agents_working,
+                                guards: clean_guards(),
+                            };
+                            let expected = manual_active
+                                || (!paused && (command_active || (watching && agents_working)));
+                            assert_eq!(
+                                input.want_awake(),
+                                expected,
+                                "manual={manual_active} command={command_active} watching={watching} paused={paused} working={agents_working}"
+                            );
+                            cas += 1;
+                        }
                     }
                 }
             }
         }
-        assert_eq!(cas, 16, "every combination must be exercised");
+        assert_eq!(cas, 32, "every combination must be exercised");
     }
 
     #[test]
-    fn pause_only_gates_the_agent_term() {
-        // With a manual session live, the agent term cannot matter.
+    fn pause_gates_agents_and_command_holds() {
+        // With a manual session live, the non-manual terms cannot matter.
         let input = DecisionInput {
             manual_active: true,
+            command_active: true,
             watching: true,
             paused: true,
             agents_working: true,
@@ -172,7 +180,7 @@ mod tests {
         };
         assert!(input.want_awake());
         // The engine stops the manual session when pausing, so the real paused
-        // state is manual_active == false:
+        // state is manual_active == false — command and agent holds both pause:
         let paused_everything = DecisionInput {
             manual_active: false,
             ..input
@@ -181,9 +189,23 @@ mod tests {
     }
 
     #[test]
+    fn command_hold_works_even_when_agent_watching_is_off() {
+        let input = DecisionInput {
+            manual_active: false,
+            command_active: true,
+            watching: false,
+            paused: false,
+            agents_working: false,
+            guards: clean_guards(),
+        };
+        assert!(input.want_awake());
+    }
+
+    #[test]
     fn every_guard_vetoes_an_otherwise_positive_decision() {
         let base = DecisionInput {
             manual_active: false,
+            command_active: false,
             watching: true,
             paused: false,
             agents_working: true,
@@ -223,6 +245,18 @@ mod tests {
             let input = DecisionInput { guards, ..base };
             assert_eq!(input.guards.blocker(), Some(expected), "{name}");
             assert!(!input.want_awake(), "{name} must veto");
+
+            // Every guard must veto command holds identically.
+            let cmd_input = DecisionInput {
+                manual_active: false,
+                command_active: true,
+                watching: false,
+                paused: false,
+                agents_working: false,
+                guards,
+            };
+            assert!(cmd_input.base_want());
+            assert!(!cmd_input.want_awake(), "{name} must veto command holds");
         }
     }
 
@@ -230,6 +264,7 @@ mod tests {
     fn a_vetoed_hold_is_still_false_for_manual_sessions() {
         let input = DecisionInput {
             manual_active: true,
+            command_active: false,
             watching: true,
             paused: false,
             agents_working: true,

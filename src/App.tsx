@@ -38,13 +38,24 @@ export function App() {
   useEffect(() => {
     if (!IS_TAURI || revealed.current || (!ready && loading)) return;
     // Two frames let the theme and the initial surface reach the compositor.
+    let cancelled = false;
     let second = 0;
     const first = requestAnimationFrame(() => {
       second = requestAnimationFrame(() => {
-        void api.showWindow().then(() => { revealed.current = true; });
+        void api.shouldRevealOnLaunch().then((reveal) => {
+          if (cancelled) return;
+          revealed.current = true;
+          if (reveal) {
+            void api.showWindow();
+          }
+        });
       });
     });
-    return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); };
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(first);
+      cancelAnimationFrame(second);
+    };
   }, [ready, loading]);
 
   // Auto-hide scrollbars cleanly after 5 seconds of no scrolling.

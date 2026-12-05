@@ -21,6 +21,7 @@
 pub mod agents;
 pub mod backdrop;
 pub mod battery;
+pub mod cliserver;
 pub mod commands;
 pub mod engine;
 pub mod hookclient;
@@ -50,23 +51,40 @@ pub struct Ember {
     pub window_dirty: AtomicBool,
     /// Set once the user has confirmed they really want to quit.
     pub closing: AtomicBool,
+    /// True when Ember was launched with `--background` (login or `--start-app`)
+    /// so the initial first-paint reveal stays hidden in the tray.
+    pub start_hidden: AtomicBool,
+}
+
+/// True when `argv` asks Ember to launch quietly in the system tray.
+pub fn is_background_launch(args: &[String]) -> bool {
+    args.iter()
+        .skip(1)
+        .any(|arg| arg == "--background" || arg == "--silent")
 }
 
 /// Build and run the app. Never returns for the hook/watchdog roles — those are
 /// handled in `main.rs` before this is reached.
 pub fn run() {
+    let launch_args: Vec<String> = std::env::args().collect();
+    let background = is_background_launch(&launch_args);
+
     tauri::Builder::default()
         // Must be the first plugin registered so a second launch is caught
         // before any window is created.
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            if let Some(window) = app.get_webview_window(shell::MAIN_WINDOW) {
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            // Only raise the window for normal user launches; a background
+            // launch (e.g. login or `ember --start-app`) never steals focus.
+            if !is_background_launch(&argv)
+                && let Some(window) = app.get_webview_window(shell::MAIN_WINDOW)
+            {
                 shell::force_show(&window);
             }
         }))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            None,
+            Some(vec!["--background"]),
         ))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
@@ -89,6 +107,7 @@ pub fn run() {
             commands::test_notification,
             commands::hide_window,
             commands::show_window,
+            commands::should_reveal_on_launch,
             commands::quit_app,
             commands::mark_closing,
             commands::reset_window,
@@ -101,9 +120,16 @@ pub fn run() {
             commands::check_update,
             commands::install_update,
         ])
-        .setup(|app| {
+        .setup(move |app| {
             log::install_panic_hook();
             let settings = settings::Settings::load();
+
+            // Record our executable path so `ember --start-app` can locate Ember.exe.
+            if let Ok(exe) = std::env::current_exe() {
+                let path_file = paths::app_path_file();
+                paths::ensure_parent(&path_file);
+                let _ = settings::write_atomic(&path_file, exe.to_string_lossy().as_bytes());
+            }
 
             // Layer 1 of lid-proof recovery: if a state file survived a crash,
             // put the user's lid action back before doing anything else.
@@ -118,11 +144,24 @@ pub fn run() {
                 engine: Mutex::new(engine),
                 window_dirty: AtomicBool::new(false),
                 closing: AtomicBool::new(false),
+                start_hidden: AtomicBool::new(background),
             });
 
             // Background services.
             battery::spawn_listener();
             sound::warm_up();
+
+            // Two-way local CLI pipe server (`\\.\pipe\ember-cli`).
+            let cli_app = app.handle().clone();
+            cliserver::spawn(std::sync::Arc::new(move |f| {
+                if let Some(state) = cli_app.try_state::<Ember>() {
+                    let mut engine = state
+                        .engine
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    f(&mut engine);
+                }
+            }));
 
             // Hook transport: pipe server -> registry.
             let (tx, rx) = std::sync::mpsc::channel();

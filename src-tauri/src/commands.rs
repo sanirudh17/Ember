@@ -221,6 +221,13 @@ pub fn show_window(window: WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
+/// False when Ember was started with `--background`, so the frontend keeps the
+/// window quietly in the system tray after its first paint.
+#[tauri::command]
+pub fn should_reveal_on_launch(state: State<'_, Ember>) -> bool {
+    !state.start_hidden.load(Ordering::Relaxed)
+}
+
 #[tauri::command]
 pub fn quit_app(app: AppHandle, state: State<'_, Ember>) -> Result<(), String> {
     // Restore the lid action before we go, so a normal quit never leaves the
@@ -331,7 +338,9 @@ pub fn window_resize(window: WebviewWindow, direction: String) -> Result<(), Str
 #[tauri::command]
 pub fn engine_is_armed(state: State<'_, Ember>) -> Result<bool, String> {
     let engine = engine_of(&state)?;
-    Ok(engine.manual.active || engine.sleep_blocker().is_engaged())
+    Ok(engine.manual.active
+        || engine.command_holds.is_active()
+        || engine.sleep_blocker().is_engaged())
 }
 
 // ---------------------------------------------------------------------------

@@ -415,6 +415,7 @@ function buildSnapshot(world: World): Snapshot {
     status_word: engaged ? "Awake" : blocker ? "Blocked" : "Idle",
     title: taskbarTitle(engaged, false, working),
     manual,
+    command_holds: [],
     battery: {
       present: world.battery.present,
       percent: world.battery.percent,
@@ -775,6 +776,9 @@ export function createMockBackend() {
       }
 
       case "engine_is_armed":
+        return true;
+
+      case "should_reveal_on_launch":
         return true;
 
       case "get_recent_log":

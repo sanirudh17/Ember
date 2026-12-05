@@ -67,6 +67,18 @@ export interface ManualSnapshot {
   mode_label: string;
 }
 
+export interface CommandHoldSnapshot {
+  id: string;
+  label: string;
+  started_unix: number;
+  ends_unix: number;
+  remaining_secs: number;
+  total_secs: number;
+  countdown: string;
+  pid: number | null;
+  connection_bound: boolean;
+}
+
 export interface BatterySnapshot {
   present: boolean;
   percent: number | null;
@@ -161,6 +173,7 @@ export interface Snapshot {
   status_word: string;
   title: string;
   manual: ManualSnapshot;
+  command_holds: CommandHoldSnapshot[];
   battery: BatterySnapshot;
   lid: LidSnapshot;
   display: DisplaySnapshot;

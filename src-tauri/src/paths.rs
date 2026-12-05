@@ -12,6 +12,10 @@ pub const APP_NAME: &str = "Ember";
 /// Hook transport used by `ember.exe hook ...` to reach the running app.
 pub const PIPE_NAME: &str = r"\\.\pipe\ember-hooks";
 
+/// Two-way local CLI transport used by `ember` commands to manage command holds
+/// and query live status without touching the one-way hook pipe.
+pub const CLI_PIPE_NAME: &str = r"\\.\pipe\ember-cli";
+
 /// `%APPDATA%\Ember` — user-visible settings live here.
 pub fn config_dir() -> PathBuf {
     dirs::config_dir()
@@ -37,6 +41,22 @@ pub fn token_path() -> PathBuf {
 /// Written *before* the lid action is changed so a crash can be recovered.
 pub fn session_state_path() -> PathBuf {
     data_dir().join("session-state.json")
+}
+
+/// Records the current `Ember.exe` path on startup so `ember --start-app`
+/// can launch Ember hidden in the tray regardless of install location.
+pub fn app_path_file() -> PathBuf {
+    data_dir().join("app-path")
+}
+
+/// Per-user folder where `ember.exe` (the console CLI) is installed onto PATH.
+pub fn cli_bin_dir() -> PathBuf {
+    data_dir().join("bin")
+}
+
+/// Installed per-user CLI executable (`%LOCALAPPDATA%\Ember\bin\ember.exe`).
+pub fn installed_cli_path() -> PathBuf {
+    cli_bin_dir().join("ember.exe")
 }
 
 pub fn ensure_dir(path: &Path) -> std::io::Result<()> {

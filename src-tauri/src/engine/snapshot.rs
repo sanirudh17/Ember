@@ -37,6 +37,18 @@ pub fn reason_line(
     agents_working: usize,
     watching: bool,
 ) -> String {
+    reason_line_with_commands(engaged, paused, manual_active, agents_working, 0, watching)
+}
+
+/// The short human reason Ember is awake across all three hold sources.
+pub fn reason_line_with_commands(
+    engaged: bool,
+    paused: bool,
+    manual_active: bool,
+    agents_working: usize,
+    command_holds: usize,
+    watching: bool,
+) -> String {
     if paused {
         return "Paused".to_string();
     }
@@ -46,14 +58,45 @@ pub fn reason_line(
         }
         return "Not holding the PC awake".to_string();
     }
-    match (manual_active, agents_working) {
-        (true, 0) => "Manual session".to_string(),
-        (false, 0) => "Holding the PC awake".to_string(),
-        (false, 1) => "1 agent working".to_string(),
-        (false, n) => format!("{n} agents working"),
-        (true, 1) => "Manual session + 1 agent working".to_string(),
-        (true, n) => format!("Manual session + {n} agents working"),
+    if command_holds == 0 {
+        return match (manual_active, agents_working) {
+            (true, 0) => "Manual session".to_string(),
+            (false, 0) => "Holding the PC awake".to_string(),
+            (false, 1) => "1 agent working".to_string(),
+            (false, n) => format!("{n} agents working"),
+            (true, 1) => "Manual session + 1 agent working".to_string(),
+            (true, n) => format!("Manual session + {n} agents working"),
+        };
     }
+
+    let mut parts: Vec<String> = Vec::new();
+    if manual_active {
+        parts.push("Manual session".to_string());
+    }
+    if agents_working == 1 {
+        parts.push("1 agent working".to_string());
+    } else if agents_working > 1 {
+        parts.push(format!("{agents_working} agents working"));
+    }
+    if command_holds == 1 {
+        parts.push("1 command hold".to_string());
+    } else {
+        parts.push(format!("{command_holds} command holds"));
+    }
+    parts.join(" + ")
+}
+
+#[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommandHoldSnapshot {
+    pub id: String,
+    pub label: String,
+    pub started_unix: u64,
+    pub ends_unix: u64,
+    pub remaining_secs: u64,
+    pub total_secs: u64,
+    pub countdown: String,
+    pub pid: Option<u32>,
+    pub connection_bound: bool,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -172,6 +215,7 @@ pub struct Snapshot {
     pub status_word: String,
     pub title: String,
     pub manual: ManualSnapshot,
+    pub command_holds: Vec<CommandHoldSnapshot>,
     pub battery: BatterySnapshot,
     pub lid: LidSnapshot,
     pub display: DisplaySnapshot,
@@ -194,7 +238,7 @@ impl Snapshot {
     /// still tick the display. `EMIT_INTERVAL` keeps this at ≤1/s.
     pub fn signature(&self) -> String {
         format!(
-            "{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}",
             self.engaged,
             self.engaged_for_secs,
             self.want_awake,
@@ -214,8 +258,19 @@ impl Snapshot {
             self.battery.saver_on,
             self.lid.held,
             self.lid.held_secs,
-            self.session_signature()
+            self.session_signature(),
+            self.command_hold_signature(),
         )
+    }
+
+    fn command_hold_signature(&self) -> String {
+        let mut parts: Vec<String> = self
+            .command_holds
+            .iter()
+            .map(|h| format!("{}:{}:{}", h.id, h.label, h.remaining_secs))
+            .collect();
+        parts.sort_unstable();
+        parts.join(",")
     }
 
     fn session_signature(&self) -> String {

@@ -74,6 +74,14 @@ function stateCopy(s: Snapshot): StateCopy {
         : `A manual hold ends in ${s.manual.countdown}.`;
     return { key: "manual", lines: ["Holding this PC", "awake."], sub };
   }
+  if (s.command_holds.length > 0 && s.agents_working === 0) {
+    const first = s.command_holds[0];
+    const sub =
+      s.command_holds.length === 1
+        ? `Command hold: ${first.label} (${first.countdown} left).`
+        : `${s.command_holds.length} command holds active (including ${first.label}).`;
+    return { key: "command", lines: ["Holding this PC", "awake."], sub };
+  }
   if (!s.watching) {
     return {
       key: "off",
