@@ -60,16 +60,59 @@ const LID_RETRY_BACKOFF: Duration = Duration::from_secs(30);
 /// Authoritative completion releases on the next engine tick. Approximate
 /// process activity already has its own bounded hysteresis in the registry.
 pub const RELEASE_FLOOR: Duration = Duration::ZERO;
+/// Warn once about 5 minutes before a timed manual or command hold ends.
+pub const PRE_END_WARN_BEFORE_SECS: u64 = 5 * 60;
+/// Skip pre-end warnings for very short holds (under 10 minutes total).
+pub const PRE_END_MIN_TOTAL_SECS: u64 = 10 * 60;
 
-/// A user-visible transition worth a notification.
+/// Which kind of hold just wrapped up when the last hold finishes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FinishSource {
+    Agent,
+    Command,
+    Manual,
+    Mixed,
+}
+
+/// A user-visible transition worth a notification and/or sound.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Notify {
-    /// Ember started holding the PC awake.
-    Engaged,
-    /// Everything Ember was watching went idle.
-    Finished,
+    /// One or more coding agents started working.
+    AgentStarted { label: String },
+    /// Coding agent(s) finished while another hold is still keeping the PC awake.
+    AgentFinished { label: String },
+    /// A command hold started via the `ember` CLI.
+    CommandStarted { label: String, until_text: String },
+    /// A command hold ended while another hold is still keeping the PC awake.
+    CommandFinished { label: String },
+    /// A timed manual or command hold is about 5 minutes from ending.
+    PreEndWarning { label: String, mins_left: u64 },
+    /// The last hold of any kind ended — the PC can sleep again.
+    AllFinished {
+        source: FinishSource,
+        label: Option<String>,
+    },
     /// A battery guardrail released the hold.
     Battery,
+}
+
+/// Format a Unix timestamp as local `HH:MM` for command-hold notifications.
+pub fn format_until_clock(ends_unix: u64) -> String {
+    use chrono::{DateTime, Local};
+    DateTime::from_timestamp(ends_unix as i64, 0)
+        .map(|dt| dt.with_timezone(&Local).format("%H:%M").to_string())
+        .unwrap_or_else(|| "soon".to_string())
+}
+
+/// Join one or more agent display names naturally: `"Claude Code"`,
+/// `"Claude Code and Codex"`, `"Claude Code, Codex and 1 more"`.
+pub fn format_agent_list(names: &[String]) -> String {
+    match names.len() {
+        0 => "Coding agent".to_string(),
+        1 => names[0].clone(),
+        2 => format!("{} and {}", names[0], names[1]),
+        n => format!("{}, {} and {} more", names[0], names[1], n - 2),
+    }
 }
 
 pub struct TickOutcome {
@@ -162,6 +205,12 @@ pub struct Engine {
     /// When the agent signal last went dark while a hold was up; feeds
     /// [`RELEASE_FLOOR`].
     agent_dark_since: Option<Instant>,
+    /// Working agent display names already reported while engaged.
+    visible_agents: Vec<String>,
+    /// Active command holds `(id, label, ends_unix)` from the previous tick.
+    prev_command_holds: Vec<(String, String, u64)>,
+    /// Whether a manual hold was actively holding on the previous tick.
+    prev_manual_active: bool,
 }
 
 impl Default for Engine {
@@ -216,6 +265,9 @@ impl Engine {
             user_visible_engaged: false,
             last_notified_at: None,
             agent_dark_since: None,
+            visible_agents: Vec::new(),
+            prev_command_holds: Vec::new(),
+            prev_manual_active: false,
         };
         engine.capabilities = engine.detect_capabilities();
         engine.refresh_agent_info();
@@ -422,6 +474,15 @@ impl Engine {
             .iter()
             .filter(|a| self.is_watched(**a) && self.registry.working_count(**a) > 0)
             .count()
+    }
+
+    /// Display names of every watched agent currently working, in stable order.
+    fn working_agent_names(&self) -> Vec<String> {
+        AgentId::ALL
+            .iter()
+            .filter(|a| self.is_watched(**a) && self.registry.working_count(**a) > 0)
+            .map(|a| a.def().name.to_string())
+            .collect()
     }
 
     pub fn watched_agents(&self) -> usize {
@@ -941,80 +1002,229 @@ impl Engine {
         let mut notifications = Vec::new();
         let mut toasts = Vec::new();
         // One chime per episode: within NOTIFY_EPISODE_DEBOUNCE of the last
-        // chime neither another engage nor a matching finish re-fires sound
-        // or toast. The orb/UI still flips — only the noise is gated, so a
-        // burst of short holds is visible but silent. Manual holds always
-        // notify; battery releases always notify.
+        // chime neither another agent engage nor a matching agent finish
+        // re-fires sound, so a burst of short agent holds stays visible but
+        // quiet. Command holds, pre-end warnings, and battery releases always
+        // notify.
         let episode_open = self
             .last_notified_at
             .map(|t| now.duration_since(t) < NOTIFY_EPISODE_DEBOUNCE)
             .unwrap_or(false);
-        if is_user_visible && !self.user_visible_engaged {
-            self.user_visible_engaged = true;
-            toasts.push(Notify::Engaged);
-            if self.manual.active || !episode_open {
-                notifications.push(Notify::Engaged);
+
+        let unblocked = !self.paused && blocker.is_none();
+        let current_working_agents = if self.settings.watching && unblocked {
+            self.working_agent_names()
+        } else {
+            Vec::new()
+        };
+        let current_cmd_holds: Vec<(String, String, u64)> = if unblocked {
+            self.command_holds
+                .iter()
+                .map(|h| (h.id.clone(), h.label.clone(), h.ends_unix))
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let started_cmds: Vec<(String, String, u64)> = current_cmd_holds
+            .iter()
+            .filter(|(id, _, _)| !self.prev_command_holds.iter().any(|(pid, _, _)| pid == id))
+            .cloned()
+            .collect();
+        let ended_cmds: Vec<(String, String, u64)> = self
+            .prev_command_holds
+            .iter()
+            .filter(|(id, _, _)| !current_cmd_holds.iter().any(|(cid, _, _)| cid == id))
+            .cloned()
+            .collect();
+        let manual_active_unblocked = self.manual.active && unblocked;
+        let manual_ended = self.prev_manual_active && !manual_active_unblocked;
+
+        if is_user_visible {
+            let was_engaged = self.user_visible_engaged;
+            if !was_engaged {
+                self.user_visible_engaged = true;
+                let reason = power::reason_string_with_commands(
+                    self.manual.active,
+                    working_agents,
+                    self.command_holds.len(),
+                );
+                let mut matched_pids: Vec<String> = self
+                    .registry
+                    .all_sessions()
+                    .iter()
+                    .filter(|s| s.state == SessionState::Working && !s.stale)
+                    .map(|s| format!("{}:{:?}(folder={})", s.agent.id(), s.pid, s.folder))
+                    .collect();
+                if matched_pids.is_empty() && !self.manual.active && self.command_holds.is_empty() {
+                    matched_pids = self
+                        .registry
+                        .in_grace(|_| true, grace, &self.alive, now)
+                        .iter()
+                        .map(|s| format!("{}:{:?}(folder={},grace)", s.agent.id(), s.pid, s.folder))
+                        .collect();
+                }
+                crate::log::append(
+                    "DECISION",
+                    &format!(
+                        "ENGAGE: reason='{reason}', matched=[{}]",
+                        matched_pids.join(", ")
+                    ),
+                );
+            }
+
+            let started_agents: Vec<String> = current_working_agents
+                .iter()
+                .filter(|name| !self.visible_agents.contains(name))
+                .cloned()
+                .collect();
+            let ended_agents: Vec<String> = self
+                .visible_agents
+                .iter()
+                .filter(|name| !current_working_agents.contains(name))
+                .cloned()
+                .collect();
+
+            if !started_agents.is_empty() {
+                let evt = Notify::AgentStarted {
+                    label: format_agent_list(&started_agents),
+                };
+                toasts.push(evt.clone());
+                if !episode_open {
+                    notifications.push(evt);
+                    self.last_notified_at = Some(now);
+                }
+            }
+
+            for (_, label, ends_unix) in &started_cmds {
+                let evt = Notify::CommandStarted {
+                    label: label.clone(),
+                    until_text: format_until_clock(*ends_unix),
+                };
+                toasts.push(evt.clone());
+                notifications.push(evt);
                 self.last_notified_at = Some(now);
             }
-            let reason = power::reason_string_with_commands(
-                self.manual.active,
-                working_agents,
-                self.command_holds.len(),
-            );
-            let mut matched_pids: Vec<String> = self
-                .registry
-                .all_sessions()
-                .iter()
-                .filter(|s| s.state == SessionState::Working && !s.stale)
-                .map(|s| format!("{}:{:?}(folder={})", s.agent.id(), s.pid, s.folder))
-                .collect();
-            if matched_pids.is_empty() && !self.manual.active {
-                matched_pids = self
-                    .registry
-                    .in_grace(|_| true, grace, &self.alive, now)
-                    .iter()
-                    .map(|s| format!("{}:{:?}(folder={},grace)", s.agent.id(), s.pid, s.folder))
-                    .collect();
+
+            if was_engaged {
+                if !ended_agents.is_empty() {
+                    let evt = Notify::AgentFinished {
+                        label: format_agent_list(&ended_agents),
+                    };
+                    toasts.push(evt.clone());
+                    if !episode_open {
+                        notifications.push(evt);
+                        self.last_notified_at = Some(now);
+                    }
+                }
+                for (_, label, _) in &ended_cmds {
+                    let evt = Notify::CommandFinished {
+                        label: label.clone(),
+                    };
+                    toasts.push(evt.clone());
+                    notifications.push(evt);
+                    self.last_notified_at = Some(now);
+                }
             }
-            crate::log::append(
-                "DECISION",
-                &format!(
-                    "ENGAGE: reason='{reason}', matched=[{}]",
-                    matched_pids.join(", ")
-                ),
-            );
-        } else if !is_user_visible && self.user_visible_engaged {
+
+            // Pre-end warning (~5 minutes before a timed manual or command hold
+            // ends). Skipped for very short holds (<10m total) and reset on extend.
+            if self.manual.active
+                && self.manual.ends_unix.is_some()
+                && self.manual.total_secs >= PRE_END_MIN_TOTAL_SECS
+                && !self.manual.pre_end_warned
+            {
+                let rem = self.manual.remaining(now_u).unwrap_or(0);
+                if rem > 0 && rem <= PRE_END_WARN_BEFORE_SECS {
+                    self.manual.pre_end_warned = true;
+                    let evt = Notify::PreEndWarning {
+                        label: "Manual hold".to_string(),
+                        mins_left: rem.div_ceil(60).max(1),
+                    };
+                    toasts.push(evt.clone());
+                    notifications.push(evt);
+                }
+            }
+            for hold in self.command_holds.iter_mut() {
+                if hold.total_secs >= PRE_END_MIN_TOTAL_SECS && !hold.pre_end_warned {
+                    let rem = hold.remaining(now_u);
+                    if rem > 0 && rem <= PRE_END_WARN_BEFORE_SECS {
+                        hold.pre_end_warned = true;
+                        let evt = Notify::PreEndWarning {
+                            label: hold.label.clone(),
+                            mins_left: rem.div_ceil(60).max(1),
+                        };
+                        toasts.push(evt.clone());
+                        notifications.push(evt);
+                    }
+                }
+            }
+
+            self.visible_agents = current_working_agents;
+        } else if self.user_visible_engaged {
             self.user_visible_engaged = false;
-            if !self.paused {
-                toasts.push(if blocker.is_some() {
-                    Notify::Battery
-                } else {
-                    Notify::Finished
-                });
-            }
             let held_secs = released_since_unix
                 .map(|since| now_u.saturating_sub(since))
                 .unwrap_or(0);
+
             if blocker.is_some() {
+                if !self.paused {
+                    toasts.push(Notify::Battery);
+                }
                 notifications.push(Notify::Battery);
                 self.last_notified_at = Some(now);
-            } else if !self.paused && !episode_open {
-                notifications.push(Notify::Finished);
-                self.last_notified_at = Some(now);
+            } else if !self.paused {
+                // Coalesce into one clear final notification instead of a flood
+                // of per-source finish toasts.
+                let ended_agents = std::mem::take(&mut self.visible_agents);
+                let has_agent = !ended_agents.is_empty();
+                let has_cmd = !ended_cmds.is_empty();
+                let has_manual = manual_ended;
+                let source_count = usize::from(has_agent) + usize::from(has_cmd) + usize::from(has_manual);
+                let (source, label) = if source_count > 1 {
+                    (FinishSource::Mixed, None)
+                } else if has_cmd {
+                    let lbl = if ended_cmds.len() == 1 {
+                        Some(ended_cmds[0].1.clone())
+                    } else {
+                        None
+                    };
+                    (FinishSource::Command, lbl)
+                } else if has_agent {
+                    (FinishSource::Agent, Some(format_agent_list(&ended_agents)))
+                } else if has_manual {
+                    (FinishSource::Manual, None)
+                } else {
+                    (FinishSource::Agent, None)
+                };
+
+                let evt = Notify::AllFinished { source, label };
+                toasts.push(evt.clone());
+                if source != FinishSource::Agent || !episode_open {
+                    notifications.push(evt);
+                    self.last_notified_at = Some(now);
+                }
             }
+            self.visible_agents.clear();
             crate::log::append("DECISION", &format!("DISENGAGE: held_for={}s", held_secs));
             self.hold_started_at = None;
-        } else if !want && self.hold_started_at.is_some() {
-            let held_ms = self
-                .hold_started_at
-                .map(|t| now.duration_since(t).as_millis())
-                .unwrap_or(0);
-            crate::log::append(
-                "DECISION",
-                &format!("DISENGAGE_EARLY (silent, <1s): held_for={}ms", held_ms),
-            );
-            self.hold_started_at = None;
+        } else {
+            self.visible_agents.clear();
+            if !want && self.hold_started_at.is_some() {
+                let held_ms = self
+                    .hold_started_at
+                    .map(|t| now.duration_since(t).as_millis())
+                    .unwrap_or(0);
+                crate::log::append(
+                    "DECISION",
+                    &format!("DISENGAGE_EARLY (silent, <1s): held_for={}ms", held_ms),
+                );
+                self.hold_started_at = None;
+            }
         }
+
+        self.prev_command_holds = current_cmd_holds;
+        self.prev_manual_active = manual_active_unblocked;
         // --- snapshot -----------------------------------------------------
         let snapshot = self.build_snapshot(now, now_u, want, blocker, working_agents);
         let emit = self.should_emit(now, &snapshot);
@@ -1419,7 +1629,13 @@ mod tests {
             let stopped = e.tick(now + Duration::from_secs(2));
             assert!(!stopped.snapshot.engaged, "{}", agent.id());
             assert!(!e.sleep_blocker().is_engaged());
-            assert_eq!(stopped.toasts, vec![Notify::Finished]);
+            assert!(matches!(
+                stopped.toasts.as_slice(),
+                [Notify::AllFinished {
+                    source: FinishSource::Agent,
+                    ..
+                }]
+            ));
         }
     }
 
@@ -1455,9 +1671,14 @@ mod tests {
         assert!(out0.notifications.is_empty());
         assert!(!out0.snapshot.engaged);
 
-        // At 1 second of sustained activity, visibility gate and Notify::Engaged trigger together
+        // At 1 second of sustained activity, visibility gate and AgentStarted trigger together
         let out = e.tick(now + Duration::from_secs(1));
-        assert_eq!(out.notifications, vec![Notify::Engaged]);
+        assert_eq!(
+            out.notifications,
+            vec![Notify::AgentStarted {
+                label: "Claude Code".into()
+            }]
+        );
         assert!(out.snapshot.engaged);
         assert_eq!(out.snapshot.agents_working, 1);
         assert_eq!(out.snapshot.title, "Ember·Awake·1 agent working");
@@ -1477,13 +1698,21 @@ mod tests {
         );
         e.grace_secs = 15;
         let out = e.tick(now + Duration::from_secs(10));
-        assert!(!out.notifications.contains(&Notify::Finished));
+        assert!(
+            !out.notifications
+                .iter()
+                .any(|n| matches!(n, Notify::AllFinished { .. } | Notify::AgentFinished { .. }))
+        );
 
         // ...and the release after the grace window (plus the floor) is
         // silent: the episode chimed once at +1s, so its finish chime is
         // suppressed inside the episode window — only the state drops.
         let out = e.tick(now + Duration::from_secs(30));
-        assert!(!out.notifications.contains(&Notify::Finished));
+        assert!(
+            !out.notifications
+                .iter()
+                .any(|n| matches!(n, Notify::AllFinished { .. }))
+        );
         let out = e.tick(now + Duration::from_secs(34));
         assert!(!out.snapshot.engaged, "grace + floor lapsed: released");
         assert!(
@@ -1510,7 +1739,12 @@ mod tests {
         );
         e.tick(now);
         let out = e.tick(now + Duration::from_secs(1));
-        assert_eq!(out.notifications, vec![Notify::Engaged]);
+        assert_eq!(
+            out.notifications,
+            vec![Notify::AgentStarted {
+                label: "Claude Code".into()
+            }]
+        );
 
         // The turn keeps running well past the episode window (a live,
         // working session never releases), then ends at +120s.
@@ -1529,7 +1763,13 @@ mod tests {
         let out = e.tick(now + Duration::from_secs(120));
         assert!(!out.snapshot.engaged);
         assert!(
-            out.notifications.contains(&Notify::Finished),
+            out.notifications.iter().any(|n| matches!(
+                n,
+                Notify::AllFinished {
+                    source: FinishSource::Agent,
+                    ..
+                }
+            )),
             "a long hold past the episode window chimes when it finishes"
         );
     }
@@ -2012,8 +2252,18 @@ mod tests {
         e.tick(now);
         let out_engage1 = e.tick(now + Duration::from_secs(1));
         assert!(out_engage1.snapshot.engaged);
-        assert_eq!(out_engage1.notifications, vec![Notify::Engaged]);
-        assert_eq!(out_engage1.toasts, vec![Notify::Engaged]);
+        assert_eq!(
+            out_engage1.notifications,
+            vec![Notify::AgentStarted {
+                label: "Claude Code".into()
+            }]
+        );
+        assert_eq!(
+            out_engage1.toasts,
+            vec![Notify::AgentStarted {
+                label: "Claude Code".into()
+            }]
+        );
 
         // The turn ends at +2s. Release immediately, while keeping chimes debounced.
         e.registry.on_hook(
@@ -2030,7 +2280,13 @@ mod tests {
         let out_hold = e.tick(now + Duration::from_secs(2));
         assert!(!out_hold.snapshot.engaged);
         assert!(out_hold.notifications.is_empty());
-        assert_eq!(out_hold.toasts, vec![Notify::Finished]);
+        assert_eq!(
+            out_hold.toasts,
+            vec![Notify::AllFinished {
+                source: FinishSource::Agent,
+                label: Some("Claude Code".into())
+            }]
+        );
 
         // Release once grace + floor lapse (+18s+): still inside the episode,
         // so the finish chime is suppressed — only the visible state drops.
@@ -2100,7 +2356,12 @@ mod tests {
         e.tick(now + Duration::from_secs(70));
         let out_fresh = e.tick(now + Duration::from_secs(71));
         assert!(out_fresh.snapshot.engaged);
-        assert_eq!(out_fresh.notifications, vec![Notify::Engaged]);
+        assert_eq!(
+            out_fresh.notifications,
+            vec![Notify::AgentStarted {
+                label: "Claude Code".into()
+            }]
+        );
     }
 
     #[test]
@@ -2471,5 +2732,203 @@ mod tests {
         let paused = e.tick(t0 + Duration::from_secs(4));
         assert!(!paused.snapshot.engaged);
         assert!(!e.sleep_blocker().is_engaged());
+    }
+
+    #[test]
+    fn notifications_distinguish_sources_and_coalesce_final_release() {
+        let mut e = engine();
+        e.settings.watching = true;
+        let t0 = Instant::now();
+        e.unix_override = Some(30_000);
+        freeze_battery(&mut e, t0);
+
+        // 1. Agent starts -> AgentStarted notification with agent display name.
+        e.registry.on_hook(
+            HookMessage {
+                agent: AgentId::ClaudeCode,
+                event: HookEvent::Working,
+                session_id: Some("n1".into()),
+                cwd: None,
+                pid: None,
+                ts: 0,
+            },
+            t0,
+        );
+        e.tick(t0);
+        let out1 = e.tick(t0 + Duration::from_secs(1));
+        assert_eq!(
+            out1.toasts,
+            vec![Notify::AgentStarted {
+                label: "Claude Code".into()
+            }]
+        );
+
+        // 2. Command hold starts while agent is working -> CommandStarted.
+        let hold = e
+            .start_command_hold(Some(3_600), Some("npm run build"), None, false)
+            .unwrap();
+        let out2 = e.tick(t0 + Duration::from_secs(2));
+        assert!(matches!(
+            out2.toasts.as_slice(),
+            [Notify::CommandStarted { label, .. }] if label == "npm run build"
+        ));
+
+        // 3. Agent finishes while command hold is still active -> AgentFinished (not AllFinished).
+        e.registry.on_hook(
+            HookMessage {
+                agent: AgentId::ClaudeCode,
+                event: HookEvent::End,
+                session_id: Some("n1".into()),
+                cwd: None,
+                pid: None,
+                ts: 0,
+            },
+            t0 + Duration::from_secs(3),
+        );
+        let out3 = e.tick(t0 + Duration::from_secs(3));
+        assert!(out3.snapshot.engaged);
+        assert_eq!(
+            out3.toasts,
+            vec![Notify::AgentFinished {
+                label: "Claude Code".into()
+            }]
+        );
+
+        // 4. Last hold (command hold) ends -> ONE single AllFinished toast.
+        e.end_command_hold(Some(&hold.id), false);
+        let out4 = e.tick(t0 + Duration::from_secs(4));
+        assert!(!out4.snapshot.engaged);
+        assert_eq!(out4.toasts.len(), 1);
+        assert!(matches!(
+            out4.toasts[0],
+            Notify::AllFinished {
+                source: FinishSource::Command,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn simultaneous_end_of_multiple_sources_produces_one_coalesced_toast() {
+        let mut e = engine();
+        e.settings.watching = true;
+        let t0 = Instant::now();
+        e.unix_override = Some(40_000);
+        freeze_battery(&mut e, t0);
+
+        e.registry.on_hook(
+            HookMessage {
+                agent: AgentId::ClaudeCode,
+                event: HookEvent::Working,
+                session_id: Some("sim".into()),
+                cwd: None,
+                pid: None,
+                ts: 0,
+            },
+            t0,
+        );
+        let hold = e
+            .start_command_hold(Some(3_600), Some("deploy"), None, false)
+            .unwrap();
+        e.tick(t0);
+        e.tick(t0 + Duration::from_secs(1));
+
+        // End both the agent and command hold before the next tick.
+        e.registry.on_hook(
+            HookMessage {
+                agent: AgentId::ClaudeCode,
+                event: HookEvent::End,
+                session_id: Some("sim".into()),
+                cwd: None,
+                pid: None,
+                ts: 0,
+            },
+            t0 + Duration::from_secs(2),
+        );
+        e.end_command_hold(Some(&hold.id), false);
+
+        let out = e.tick(t0 + Duration::from_secs(2));
+        assert!(!out.snapshot.engaged);
+        assert_eq!(
+            out.toasts,
+            vec![Notify::AllFinished {
+                source: FinishSource::Mixed,
+                label: None
+            }]
+        );
+    }
+
+    #[test]
+    fn pre_end_warning_fires_once_at_five_minutes_resets_on_extend_and_skips_short_holds() {
+        let mut e = engine();
+        let t0 = Instant::now();
+        e.unix_override = Some(50_000);
+        freeze_battery(&mut e, t0);
+
+        // Short 6-minute hold (<10m): skips pre-end warning entirely.
+        e.start_manual_secs(360);
+        e.tick(t0);
+        e.unix_override = Some(50_000 + 120); // 4 minutes left
+        let short_out = e.tick(t0 + Duration::from_secs(1));
+        assert!(
+            !short_out
+                .toasts
+                .iter()
+                .any(|n| matches!(n, Notify::PreEndWarning { .. })),
+            "very short hold must skip pre-end warning"
+        );
+        e.stop_manual();
+        e.tick(t0 + Duration::from_secs(2));
+
+        // 30-minute command hold: warns once at 5 minutes left, resets when extended.
+        e.unix_override = Some(60_000);
+        let hold = e
+            .start_command_hold(Some(1_800), Some("release build"), None, false)
+            .unwrap();
+        e.tick(t0 + Duration::from_secs(3));
+
+        // 6 minutes remaining -> no warning yet.
+        e.unix_override = Some(60_000 + 1_440);
+        let before = e.tick(t0 + Duration::from_secs(4));
+        assert!(
+            !before
+                .toasts
+                .iter()
+                .any(|n| matches!(n, Notify::PreEndWarning { .. }))
+        );
+
+        // 5 minutes remaining -> fires once.
+        e.unix_override = Some(60_000 + 1_500);
+        let warn = e.tick(t0 + Duration::from_secs(5));
+        assert_eq!(
+            warn.toasts,
+            vec![Notify::PreEndWarning {
+                label: "release build".into(),
+                mins_left: 5
+            }]
+        );
+
+        // 4 minutes remaining -> does not repeat.
+        e.unix_override = Some(60_000 + 1_560);
+        let repeat = e.tick(t0 + Duration::from_secs(6));
+        assert!(
+            !repeat
+                .toasts
+                .iter()
+                .any(|n| matches!(n, Notify::PreEndWarning { .. }))
+        );
+
+        // Extend by 30m -> resets warning, then warns again at 5m before new end.
+        e.extend_command_hold(Some(&hold.id), 1_800).unwrap();
+        e.tick(t0 + Duration::from_secs(7));
+        e.unix_override = Some(60_000 + 3_600 - 300);
+        let warn_again = e.tick(t0 + Duration::from_secs(8));
+        assert_eq!(
+            warn_again.toasts,
+            vec![Notify::PreEndWarning {
+                label: "release build".into(),
+                mins_left: 5
+            }]
+        );
     }
 }

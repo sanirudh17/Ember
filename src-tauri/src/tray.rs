@@ -24,13 +24,16 @@ const TRAY_ID: &str = "ember-tray";
 /// reference-counted and the OS icon is removed the moment the last instance
 /// is dropped — letting `install` return would otherwise make the icon vanish.
 struct TrayMenu {
-    _tray: tauri::tray::TrayIcon,
+    tray: tauri::tray::TrayIcon,
     status: MenuItem<tauri::Wry>,
+    sources: MenuItem<tauri::Wry>,
     pause30: MenuItem<tauri::Wry>,
     pause60: MenuItem<tauri::Wry>,
     resume: MenuItem<tauri::Wry>,
     /// Last paused state pushed to the OS; menu edits are only sent on change.
     last_paused: Option<bool>,
+    /// Last tooltip pushed to the OS; only updated on change.
+    last_tooltip: String,
 }
 
 /// The one installed tray menu. `None` until [`install`] succeeds; keeping the
@@ -61,6 +64,8 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
 
     let status = MenuItem::with_id(app, "status", "Starting…", false, None::<&str>)
         .map_err(|e| e.to_string())?;
+    let sources = MenuItem::with_id(app, "sources", "No active holds", false, None::<&str>)
+        .map_err(|e| e.to_string())?;
     let open = MenuItem::with_id(app, "open", "Open Ember", true, None::<&str>)
         .map_err(|e| e.to_string())?;
     let pause30 = MenuItem::with_id(app, "pause30", "Pause for 30 minutes", true, None::<&str>)
@@ -80,6 +85,7 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
 
     let menu = MenuBuilder::new(app)
         .item(&status)
+        .item(&sources)
         .item(&sep1)
         .item(&open)
         .item(&pause30)
@@ -116,12 +122,14 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
 
     *MENU.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(TrayMenu {
-        _tray: tray,
+        tray,
         status,
+        sources,
         pause30,
         pause60,
         resume,
         last_paused: None,
+        last_tooltip: String::new(),
     });
     Ok(())
 }
@@ -169,6 +177,17 @@ pub fn refresh(_app: &AppHandle, snapshot: &Snapshot) {
         let _ = menu.status.set_text(&text);
     }
 
+    let detail = sources_text(snapshot);
+    if menu.sources.text().ok().as_deref() != Some(detail.as_str()) {
+        let _ = menu.sources.set_text(&detail);
+    }
+
+    let tooltip = tooltip_text(snapshot);
+    if menu.last_tooltip != tooltip {
+        let _ = menu.tray.set_tooltip(Some(&tooltip));
+        menu.last_tooltip = tooltip;
+    }
+
     // set_enabled crosses into the OS shell, so only touch the pause/resume
     // items when the paused state actually flipped.
     if menu.last_paused != Some(snapshot.paused) {
@@ -177,6 +196,77 @@ pub fn refresh(_app: &AppHandle, snapshot: &Snapshot) {
         let _ = menu.pause60.set_enabled(!snapshot.paused);
         menu.last_paused = Some(snapshot.paused);
     }
+}
+
+/// Active hold source descriptions for both the tray menu and tray tooltip.
+fn active_hold_items(snapshot: &Snapshot) -> Vec<String> {
+    let mut items = Vec::new();
+    if snapshot.manual.active {
+        if snapshot.manual.unlimited {
+            items.push("Manual hold".to_string());
+        } else {
+            items.push(format!("Manual ({})", snapshot.manual.countdown));
+        }
+    }
+    let mut seen_agents: Vec<String> = Vec::new();
+    for s in &snapshot.sessions {
+        if s.state == crate::agents::registry::SessionState::Working
+            && !s.stale
+            && !seen_agents.contains(&s.agent_name)
+        {
+            seen_agents.push(s.agent_name.clone());
+        }
+    }
+    for agent in seen_agents {
+        items.push(agent);
+    }
+    for hold in &snapshot.command_holds {
+        items.push(format!("CLI: {} ({})", hold.label, hold.countdown));
+    }
+    items
+}
+
+/// Secondary tray menu line showing exactly what is holding the PC awake.
+fn sources_text(snapshot: &Snapshot) -> String {
+    if snapshot.paused {
+        return "All holds paused".to_string();
+    }
+    let items = active_hold_items(snapshot);
+    if items.is_empty() {
+        return "No active holds".to_string();
+    }
+    format!("Holding: {}", items.join(" · "))
+}
+
+/// Hover tooltip for the system tray icon (bounded to Windows' 127-char limit).
+fn tooltip_text(snapshot: &Snapshot) -> String {
+    let mut out = if snapshot.paused {
+        match snapshot.paused_countdown.as_deref() {
+            Some(c) => format!("Ember — Paused ({c})"),
+            None => "Ember — Paused".to_string(),
+        }
+    } else if snapshot.engaged {
+        let items = active_hold_items(snapshot);
+        if items.is_empty() {
+            "Ember — Holding awake".to_string()
+        } else {
+            format!("Ember — Awake\n{}", items.join("\n"))
+        }
+    } else if !snapshot.watching {
+        "Ember — Idle (watching off)".to_string()
+    } else if let Some(label) = snapshot.blocker_label.as_deref() {
+        format!("Ember — {}", label)
+    } else {
+        "Ember — Watching for agents".to_string()
+    };
+
+    const MAX_TIP: usize = 120;
+    if out.chars().count() > MAX_TIP {
+        let mut truncated: String = out.chars().take(MAX_TIP - 1).collect();
+        truncated.push('…');
+        out = truncated;
+    }
+    out
 }
 
 /// The one-line status the tray shows for a snapshot. Split out so it can be
@@ -246,5 +336,47 @@ mod tests {
             ..Snapshot::default()
         };
         assert_eq!(status_text(&no_timer), "Paused — until you resume");
+    }
+
+    #[test]
+    fn tray_sources_and_tooltip_list_active_holds() {
+        let mut snap = Snapshot {
+            watching: true,
+            engaged: true,
+            ..Snapshot::default()
+        };
+        snap.manual.active = true;
+        snap.manual.countdown = "45:00".into();
+        snap.command_holds.push(crate::engine::CommandHoldSnapshot {
+            id: "ch_1".into(),
+            label: "npm run build".into(),
+            countdown: "1:30:00".into(),
+            ..Default::default()
+        });
+        snap.sessions.push(crate::engine::SessionSnapshot {
+            agent: "claude-code".into(),
+            agent_name: "Claude Code".into(),
+            monogram: "CC".into(),
+            hue: 18,
+            session_id: "s1".into(),
+            folder: "repo".into(),
+            state: crate::agents::registry::SessionState::Working,
+            working_for_secs: 60,
+            last_event_unix: 100,
+            approximate: false,
+            stale: false,
+            pid: Some(10),
+        });
+
+        let src = sources_text(&snap);
+        assert!(src.contains("Manual (45:00)"));
+        assert!(src.contains("Claude Code"));
+        assert!(src.contains("CLI: npm run build"));
+
+        let tip = tooltip_text(&snap);
+        assert!(tip.starts_with("Ember — Awake\n"));
+        assert!(tip.contains("Claude Code"));
+        assert!(tip.contains("npm run build"));
+        assert!(tip.chars().count() <= 120);
     }
 }

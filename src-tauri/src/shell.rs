@@ -16,7 +16,7 @@ use tauri_plugin_autostart::ManagerExt;
 use crate::Ember;
 use crate::agents::AgentId;
 use crate::backdrop;
-use crate::engine::Notify;
+use crate::engine::{FinishSource, Notify};
 use crate::settings::{NOTIFY_VOLUME, Notifications, Settings, Theme};
 use crate::sound;
 
@@ -242,49 +242,83 @@ pub fn remember_window(window: &WebviewWindow, ember: &Ember) {
 // ---------------------------------------------------------------------------
 
 /// The chime, title and body a transition maps to.
-pub fn notify_parts(notify: Notify) -> (crate::settings::Chime, &'static str, &'static str) {
+pub fn notify_parts(notify: &Notify) -> (crate::settings::Chime, String, String) {
     use crate::settings::Chime;
     match notify {
-        Notify::Engaged => (
+        Notify::AgentStarted { label } => (
             Chime::Glass,
-            "Ember is awake",
-            "Ember is holding this PC awake while your agents work.",
+            "Ember".to_string(),
+            format!("{label} started working. Holding the PC awake."),
         ),
-        Notify::Finished => (
+        Notify::AgentFinished { label } => (
             Chime::Marimba,
-            "Agents finished",
-            "Every watched agent is idle, so Ember released the hold.",
+            "Ember".to_string(),
+            format!("{label} finished."),
         ),
+        Notify::CommandStarted { label, until_text } => (
+            Chime::Droplet,
+            "Ember".to_string(),
+            format!("Command hold started: {label}, until {until_text}"),
+        ),
+        Notify::CommandFinished { .. } => (
+            Chime::DoubleTap,
+            "Ember".to_string(),
+            "Command hold ended.".to_string(),
+        ),
+        Notify::PreEndWarning { label, mins_left } => {
+            let unit = if *mins_left == 1 { "minute" } else { "minutes" };
+            (
+                Chime::Pulse,
+                "Hold ending soon".to_string(),
+                format!("{label} ends in about {mins_left} {unit}."),
+            )
+        }
+        Notify::AllFinished { source, label } => {
+            let chime = match source {
+                FinishSource::Command => Chime::DoubleTap,
+                _ => Chime::Marimba,
+            };
+            let title = match (source, label.as_deref()) {
+                (FinishSource::Agent, Some(name)) => format!("{name} finished"),
+                (FinishSource::Command, _) => "Command hold ended".to_string(),
+                _ => "Ember".to_string(),
+            };
+            (
+                chime,
+                title,
+                "Everything finished. The PC can sleep again.".to_string(),
+            )
+        }
         Notify::Battery => (
             Chime::LowTone,
-            "Battery guardrail",
-            "Ember released the hold because the battery rules said so.",
+            "Battery guardrail".to_string(),
+            "Ember released the hold because the battery rules said so.".to_string(),
         ),
     }
 }
 
 /// Fire the chime and toast for a transition. A single mute switch gates both.
-pub fn fire(app: &AppHandle, notifications: &Notifications, notify: Notify) {
+pub fn fire(app: &AppHandle, notifications: &Notifications, notify: &Notify) {
     if notifications.mute {
         return;
     }
     let (chime, title, body) = notify_parts(notify);
     sound::play(chime, NOTIFY_VOLUME);
-    toast(app, title, body);
+    toast(app, &title, &body);
 }
 
-/// Preview a chime + toast from the Notifications page (respects the mute switch).
+/// Preview a chime + toast from Settings (respects the mute switch).
 pub fn preview(
     app: &AppHandle,
     notifications: &Notifications,
-    notify: Notify,
+    notify: &Notify,
 ) -> Result<(), String> {
     if notifications.mute {
         return Err("Notifications are muted".to_string());
     }
     let (chime, title, body) = notify_parts(notify);
     sound::play(chime, NOTIFY_VOLUME);
-    toast(app, title, body);
+    toast(app, &title, &body);
     Ok(())
 }
 
@@ -342,12 +376,15 @@ pub fn spawn_loop(app: AppHandle, window: WebviewWindow) {
                 }
 
                 // --- launch at login ------------------------------------------
-                // The autostart entry and the setting must agree, including on
-                // first run, so the OS entry is created from the saved default.
+                // Always refresh the Run entry once on startup when enabled so
+                // upgrades from older versions pick up `--background` for quiet
+                // tray starts at login.
                 if last_autostart != Some(settings.launch_at_login) {
                     let autolaunch = app.autolaunch();
                     let current = autolaunch.is_enabled().unwrap_or(false);
-                    if current != settings.launch_at_login {
+                    let needs_sync = current != settings.launch_at_login
+                        || (last_autostart.is_none() && settings.launch_at_login);
+                    if needs_sync {
                         let result = if settings.launch_at_login {
                             autolaunch.enable()
                         } else {
@@ -386,11 +423,11 @@ pub fn spawn_loop(app: AppHandle, window: WebviewWindow) {
                 // --- notifications -------------------------------------------
                 if !settings.notifications.mute {
                     for notify in &outcome.toasts {
-                        let (_, title, body) = notify_parts(*notify);
-                        toast(&app, title, body);
+                        let (_, title, body) = notify_parts(notify);
+                        toast(&app, &title, &body);
                     }
                     for notify in &outcome.notifications {
-                        let (chime, _, _) = notify_parts(*notify);
+                        let (chime, _, _) = notify_parts(notify);
                         sound::play(chime, NOTIFY_VOLUME);
                     }
                 }
@@ -523,5 +560,39 @@ mod tests {
         assert_eq!(order.len(), AgentId::ALL.len());
         assert!(order.contains(&"claude-code"));
         assert!(order.contains(&"cline"));
+    }
+
+    #[test]
+    fn notification_copy_matches_each_source() {
+        let (c1, _, b1) = notify_parts(&Notify::AgentStarted {
+            label: "Claude Code".into(),
+        });
+        assert_eq!(b1, "Claude Code started working. Holding the PC awake.");
+
+        let (c2, _, b2) = notify_parts(&Notify::AgentFinished {
+            label: "Claude Code".into(),
+        });
+        assert_eq!(b2, "Claude Code finished.");
+
+        let (c3, _, b3) = notify_parts(&Notify::CommandStarted {
+            label: "npm run build".into(),
+            until_text: "16:30".into(),
+        });
+        assert_eq!(b3, "Command hold started: npm run build, until 16:30");
+
+        let (c4, _, b4) = notify_parts(&Notify::CommandFinished {
+            label: "npm run build".into(),
+        });
+        assert_eq!(b4, "Command hold ended.");
+
+        let (_, _, b5) = notify_parts(&Notify::AllFinished {
+            source: FinishSource::Mixed,
+            label: None,
+        });
+        assert_eq!(b5, "Everything finished. The PC can sleep again.");
+
+        // Distinct chimes for agent vs command start and end.
+        assert_ne!(c1, c3);
+        assert_ne!(c2, c4);
     }
 }

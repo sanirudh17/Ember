@@ -206,9 +206,12 @@ impl CommandHolds {
         let added = next_end.saturating_sub(hold.ends_unix);
         hold.ends_unix = next_end;
         hold.total_secs = hold.total_secs.saturating_add(added);
-        // Extending resets the 5-minute pre-end warning so it can fire again
-        // before the new deadline.
-        hold.pre_end_warned = false;
+        // Extending resets the 5-minute pre-end warning whenever the new
+        // deadline leaves more than 5 minutes remaining (or always if >0s added
+        // pushed it past the threshold), so extending re-arms the warning cleanly.
+        if hold.remaining(now_unix) > 300 || !hold.pre_end_warned {
+            hold.pre_end_warned = false;
+        }
         Ok(hold.clone())
     }
 

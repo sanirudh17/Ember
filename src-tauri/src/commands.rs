@@ -215,12 +215,28 @@ pub fn test_notification(
     let notifications = engine.settings.notifications.clone();
     drop(engine);
     let notify = match kind.as_str() {
-        "engage" => crate::engine::Notify::Engaged,
-        "finish" => crate::engine::Notify::Finished,
+        "engage" | "agent_start" => crate::engine::Notify::AgentStarted {
+            label: "Claude Code".to_string(),
+        },
+        "finish" | "agent_finish" => crate::engine::Notify::AllFinished {
+            source: crate::engine::FinishSource::Agent,
+            label: Some("Claude Code".to_string()),
+        },
+        "command_start" => crate::engine::Notify::CommandStarted {
+            label: "npm run build".to_string(),
+            until_text: "18:00".to_string(),
+        },
+        "command_end" => crate::engine::Notify::CommandFinished {
+            label: "npm run build".to_string(),
+        },
+        "pre_end" => crate::engine::Notify::PreEndWarning {
+            label: "Manual hold".to_string(),
+            mins_left: 5,
+        },
         "battery" => crate::engine::Notify::Battery,
         other => return Err(format!("unknown notification {other:?}")),
     };
-    crate::shell::preview(&app, &notifications, notify)
+    crate::shell::preview(&app, &notifications, &notify)
 }
 
 // ---------------------------------------------------------------------------

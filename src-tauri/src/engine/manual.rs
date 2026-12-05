@@ -71,6 +71,8 @@ pub struct Manual {
     pub ends_unix: Option<u64>,
     /// Total planned seconds (surfaced to the UI as elapsed/total).
     pub total_secs: u64,
+    /// True once the 5-minute pre-end warning has fired for the current deadline.
+    pub pre_end_warned: bool,
 }
 
 impl Default for Manual {
@@ -81,6 +83,7 @@ impl Default for Manual {
             started_unix: 0,
             ends_unix: None,
             total_secs: 0,
+            pre_end_warned: false,
         }
     }
 }
@@ -93,6 +96,7 @@ impl Manual {
             started_unix: now_unix,
             ends_unix: Some(now_unix.saturating_add(secs)),
             total_secs: secs,
+            pre_end_warned: false,
         };
     }
 
@@ -103,6 +107,7 @@ impl Manual {
             started_unix: now_unix,
             ends_unix: Some(now_unix.saturating_add(secs)),
             total_secs: secs,
+            pre_end_warned: false,
         };
     }
 
@@ -113,10 +118,12 @@ impl Manual {
             started_unix: now_unix,
             ends_unix: None,
             total_secs: 0,
+            pre_end_warned: false,
         };
     }
 
-    /// `+15m` / `+1h`. Unlimited stays unlimited.
+    /// `+15m` / `+1h`. Unlimited stays unlimited. Extending resets the pre-end
+    /// warning so it fires again 5 minutes before the new deadline.
     pub fn extend(&mut self, secs: u64) {
         if !self.active {
             return;
@@ -124,6 +131,7 @@ impl Manual {
         if let Some(ends) = self.ends_unix {
             self.ends_unix = Some(ends.saturating_add(secs));
             self.total_secs = self.total_secs.saturating_add(secs);
+            self.pre_end_warned = false;
         }
     }
 
