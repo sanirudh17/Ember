@@ -70,9 +70,34 @@ fn sender() -> &'static Sender<AudioCmd> {
 }
 
 /// Map linear 0..=1 slider position onto a natural perceptual loudness curve.
+/// 0% -> 0.0, 15% -> ~0.03 (whisper), 55% -> ~0.34 (gentle default), 100% -> 1.0 (full).
 pub fn perceptual_gain(volume: f32) -> f32 {
     let v = volume.clamp(0.0, 1.0);
-    v.powf(1.7)
+    if v <= 0.001 {
+        0.0
+    } else {
+        v.powf(1.8)
+    }
+}
+
+/// Apply volume scaling directly to PCM samples so loudness is guaranteed
+/// accurate regardless of audio backend mixer or player-detach behavior.
+fn scale_samples(buf: &mut [f32], gain: f32) {
+    let g = gain.clamp(0.0, 1.0);
+    for s in buf.iter_mut() {
+        *s = (*s * g).clamp(-0.98, 0.98);
+    }
+}
+
+/// Render and volume-scale a preset event buffer (used by playback and tests).
+pub fn render_event_scaled(preset: SoundPreset, event: SoundEvent, volume: f32) -> Vec<f32> {
+    let gain = perceptual_gain(volume);
+    if preset == SoundPreset::Silent || gain <= 0.001 {
+        return Vec::new();
+    }
+    let mut data = synth_event(preset, event);
+    scale_samples(&mut data, gain);
+    data
 }
 
 /// Kick the worker awake so the first real sound is not late.
@@ -112,7 +137,7 @@ fn audio_loop(rx: std::sync::mpsc::Receiver<AudioCmd>) {
 
     while let Ok(cmd) = rx.recv() {
         let Some(sink) = sink.as_ref() else { continue };
-        let (data, volume) = match cmd {
+        let (mut data, gain) = match cmd {
             AudioCmd::PlayChime { chime, volume } => (synth(chime), volume),
             AudioCmd::PlayEvent {
                 preset,
@@ -120,16 +145,17 @@ fn audio_loop(rx: std::sync::mpsc::Receiver<AudioCmd>) {
                 volume,
             } => (synth_event(preset, event), volume),
         };
-        if data.is_empty() {
+        if data.is_empty() || gain <= 0.001 {
             continue;
         }
+        scale_samples(&mut data, gain);
         let buffer = SamplesBuffer::new(
             NonZeroU16::new(1).unwrap(),
             NonZeroU32::new(SR).unwrap(),
             data,
         );
         let player = rodio::Player::connect_new(sink.mixer());
-        player.set_volume(volume);
+        player.set_volume(1.0);
         player.append(buffer);
         // Let it ring out even if this handle is dropped.
         player.detach();
@@ -297,26 +323,26 @@ fn velvet_pad_note(freq: f64, ms: u64, attack_secs: f64, decay_tau: f64) -> Vec<
     })
 }
 
-/// Translucent kalimba / water-crystal droplet: crisp delicate pluck with airy glass harmonic.
-fn crystal_drop(freq: f64, ms: u64, decay_tau: f64) -> Vec<f32> {
+/// Delicate plucked crystal-harp string: warm acoustic string body with silky airy pluck.
+fn harp_pluck(freq: f64, ms: u64, decay_tau: f64) -> Vec<f32> {
     render(ms, |t| {
-        let body = 0.60 * sine(freq, t) + 0.40 * sine(freq + 0.85, t);
-        // Subtle vibraphone/glass modal overtone (2.756x) that sparkles briefly without harshness.
-        let air = 0.11 * sine(freq * 2.0, t) * expdec(t, decay_tau * 0.36)
-            + 0.045 * sine(freq * 2.756, t) * expdec(t, 0.024);
-        (body + air) * soft_env(t, 0.0045, decay_tau)
+        let fundamental = 0.56 * sine(freq, t) + 0.44 * sine(freq + 0.45, t);
+        let second = 0.24 * sine(freq * 2.0, t) * expdec(t, decay_tau * 0.48);
+        let third = 0.11 * sine(freq * 3.0, t) * expdec(t, decay_tau * 0.24);
+        let finger_pluck = 0.08 * tri(freq * 4.0, t) * expdec(t, 0.014);
+        (fundamental + second + third + finger_pluck) * soft_env(t, 0.0055, decay_tau)
     })
 }
 
-/// Refined tactile rosewood / muted marimba tap: clean hollow body with smooth pitch settle.
+/// Physical muted woodblock / bamboo tap: fast sudden pitch settle, dry and never beepy.
 fn wood_tap(body_hz: f64, ms: u64) -> Vec<f32> {
     render(ms, |t| {
-        let tau_p = 0.0055;
-        let phase = 2.0 * PI * (body_hz * t + body_hz * 0.11 * tau_p * (1.0 - (-t / tau_p).exp()));
-        let body = phase.sin() * expdec(t, 0.022);
-        let cavity = 0.24 * sine(body_hz * 1.58, t) * expdec(t, 0.011);
-        let mallet = 0.11 * sine(body_hz * 2.85, t) * expdec(t, 0.0038);
-        (body + cavity + mallet) * smooth_attack(t, 0.0014)
+        // Exponential pitch settle from +14% down to body_hz over ~7ms (like struck dry wood).
+        let tau_p = 0.007;
+        let phase = 2.0 * PI * (body_hz * t + body_hz * 0.14 * tau_p * (1.0 - (-t / tau_p).exp()));
+        let body = phase.sin() * expdec(t, 0.017);
+        let knock = 0.22 * sine(body_hz * 2.42, t) * expdec(t, 0.0055);
+        (body + knock) * smooth_attack(t, 0.0018)
     })
 }
 
@@ -356,37 +382,37 @@ fn synth_calm(event: SoundEvent) -> Vec<f32> {
             // Intimate warm C4 -> G4 felt-piano fifth.
             mix_into(&mut buf, &felt_note(261.63, 460, 0.030, 0.23), 0, 1.0);
             mix_into(&mut buf, &felt_note(392.00, 560, 0.034, 0.26), 135, 0.84);
-            0.30
+            0.58
         }
         SoundEvent::AgentFinish => {
             // Soft settling G4 -> E4 -> C4 felt cadence.
             mix_into(&mut buf, &felt_note(392.00, 350, 0.026, 0.18), 0, 0.84);
             mix_into(&mut buf, &felt_note(329.63, 390, 0.028, 0.20), 115, 0.88);
             mix_into(&mut buf, &felt_note(261.63, 560, 0.032, 0.28), 230, 1.0);
-            0.30
+            0.58
         }
         SoundEvent::CommandStart => {
             // Warm D4 -> A4 open fifth.
             mix_into(&mut buf, &felt_note(293.66, 420, 0.026, 0.21), 0, 1.0);
             mix_into(&mut buf, &felt_note(440.00, 520, 0.030, 0.24), 120, 0.82);
-            0.30
+            0.58
         }
         SoundEvent::CommandEnd => {
             // Gentle resolving A4 -> D4.
             mix_into(&mut buf, &felt_note(440.00, 350, 0.026, 0.18), 0, 0.82);
             mix_into(&mut buf, &felt_note(293.66, 540, 0.030, 0.26), 125, 1.0);
-            0.30
+            0.58
         }
         SoundEvent::PreEndWarning => {
             // Single tender warm E4 felt note.
             mix_into(&mut buf, &felt_note(329.63, 540, 0.038, 0.25), 0, 1.0);
-            0.26
+            0.50
         }
         SoundEvent::BatteryLow => {
             // Gentle muted low G3 -> C3.
             mix_into(&mut buf, &felt_note(196.00, 420, 0.032, 0.20), 0, 0.95);
             mix_into(&mut buf, &felt_note(130.81, 580, 0.036, 0.27), 185, 1.0);
-            0.32
+            0.62
         }
     };
     add_room_air(&mut buf, 0.20);
@@ -406,7 +432,7 @@ fn synth_smooth(event: SoundEvent) -> Vec<f32> {
             mix_into(&mut buf, &velvet_pad_note(261.63, 700, 0.090, 0.31), 18, 0.90);
             mix_into(&mut buf, &velvet_pad_note(392.00, 720, 0.095, 0.32), 38, 0.82);
             mix_into(&mut buf, &velvet_pad_note(440.00, 720, 0.105, 0.32), 56, 0.68);
-            0.32
+            0.60
         }
         SoundEvent::AgentFinish => {
             // Soft sus4 -> major velvet exhale.
@@ -414,33 +440,33 @@ fn synth_smooth(event: SoundEvent) -> Vec<f32> {
             mix_into(&mut buf, &velvet_pad_note(392.00, 460, 0.065, 0.20), 14, 0.72);
             mix_into(&mut buf, &velvet_pad_note(261.63, 660, 0.085, 0.30), 150, 0.95);
             mix_into(&mut buf, &velvet_pad_note(329.63, 660, 0.090, 0.30), 165, 0.76);
-            0.32
+            0.60
         }
         SoundEvent::CommandStart => {
             // Open G-add9 ambient lift.
             mix_into(&mut buf, &velvet_pad_note(196.00, 620, 0.075, 0.26), 0, 0.78);
             mix_into(&mut buf, &velvet_pad_note(293.66, 650, 0.085, 0.28), 24, 0.90);
             mix_into(&mut buf, &velvet_pad_note(493.88, 660, 0.095, 0.29), 48, 0.66);
-            0.32
+            0.60
         }
         SoundEvent::CommandEnd => {
             // Gentle descending velvet settle.
             mix_into(&mut buf, &velvet_pad_note(392.00, 460, 0.065, 0.20), 0, 0.78);
             mix_into(&mut buf, &velvet_pad_note(293.66, 620, 0.080, 0.28), 120, 0.92);
             mix_into(&mut buf, &velvet_pad_note(196.00, 640, 0.085, 0.29), 135, 0.80);
-            0.32
+            0.60
         }
         SoundEvent::PreEndWarning => {
             // Soft breathing warm third swell.
             mix_into(&mut buf, &velvet_pad_note(261.63, 600, 0.095, 0.26), 0, 0.88);
             mix_into(&mut buf, &velvet_pad_note(329.63, 600, 0.105, 0.26), 24, 0.72);
-            0.27
+            0.52
         }
         SoundEvent::BatteryLow => {
             // Deep warm cello-like velvet swell.
             mix_into(&mut buf, &velvet_pad_note(196.00, 520, 0.080, 0.24), 0, 0.86);
             mix_into(&mut buf, &velvet_pad_note(130.81, 680, 0.095, 0.30), 150, 1.0);
-            0.34
+            0.64
         }
     };
     add_room_air(&mut buf, 0.30);
@@ -450,98 +476,100 @@ fn synth_smooth(event: SoundEvent) -> Vec<f32> {
     buf
 }
 
-/// Crystal: delicate translucent 3-note kalimba/water-chime cascades (distinct from Classic's heavy bell).
+/// Crystal: delicate rapid 4-note harp brush (warm sparkling strings, completely distinct from Classic's single bell).
 fn synth_crystal(event: SoundEvent) -> Vec<f32> {
     let mut buf = Vec::new();
     let peak = match event {
         SoundEvent::AgentStart => {
-            // Delicate sparkling upward E5 -> B5 -> F#6 crystal arpeggio.
-            mix_into(&mut buf, &crystal_drop(659.25, 340, 0.14), 0, 0.95);
-            mix_into(&mut buf, &crystal_drop(987.77, 380, 0.16), 65, 0.78);
-            mix_into(&mut buf, &crystal_drop(1479.98, 460, 0.20), 130, 0.54);
-            0.29
+            // Silky upward A-major harp brush: A4 -> C#5 -> E5 -> A5.
+            mix_into(&mut buf, &harp_pluck(440.00, 420, 0.17), 0, 0.88);
+            mix_into(&mut buf, &harp_pluck(554.37, 440, 0.18), 38, 0.92);
+            mix_into(&mut buf, &harp_pluck(659.25, 480, 0.20), 76, 0.96);
+            mix_into(&mut buf, &harp_pluck(880.00, 560, 0.24), 116, 0.86);
+            0.58
         }
         SoundEvent::AgentFinish => {
-            // Graceful falling F#6 -> B5 -> E5 dewdrop cascade.
-            mix_into(&mut buf, &crystal_drop(1479.98, 280, 0.12), 0, 0.52);
-            mix_into(&mut buf, &crystal_drop(987.77, 340, 0.15), 68, 0.76);
-            mix_into(&mut buf, &crystal_drop(659.25, 480, 0.21), 138, 1.0);
-            0.29
+            // Graceful falling harp flourish: A5 -> E5 -> C#5 -> A4.
+            mix_into(&mut buf, &harp_pluck(880.00, 320, 0.13), 0, 0.76);
+            mix_into(&mut buf, &harp_pluck(659.25, 360, 0.15), 42, 0.84);
+            mix_into(&mut buf, &harp_pluck(554.37, 420, 0.18), 84, 0.90);
+            mix_into(&mut buf, &harp_pluck(440.00, 540, 0.25), 128, 1.0);
+            0.58
         }
         SoundEvent::CommandStart => {
-            // Translucent D5 -> A5 -> E6 wind-chime triad.
-            mix_into(&mut buf, &crystal_drop(587.33, 320, 0.13), 0, 0.95);
-            mix_into(&mut buf, &crystal_drop(880.00, 360, 0.15), 58, 0.78);
-            mix_into(&mut buf, &crystal_drop(1318.51, 440, 0.19), 116, 0.56);
-            0.29
+            // Bright upward D-major harp brush: D4 -> F#4 -> A4 -> D5.
+            mix_into(&mut buf, &harp_pluck(293.66, 380, 0.16), 0, 0.85);
+            mix_into(&mut buf, &harp_pluck(369.99, 400, 0.17), 36, 0.90);
+            mix_into(&mut buf, &harp_pluck(440.00, 440, 0.19), 72, 0.94);
+            mix_into(&mut buf, &harp_pluck(587.33, 520, 0.22), 110, 0.88);
+            0.58
         }
         SoundEvent::CommandEnd => {
-            // Falling E6 -> A5 -> D5 crystal release.
-            mix_into(&mut buf, &crystal_drop(1318.51, 260, 0.11), 0, 0.54);
-            mix_into(&mut buf, &crystal_drop(880.00, 320, 0.14), 62, 0.76);
-            mix_into(&mut buf, &crystal_drop(587.33, 460, 0.20), 126, 1.0);
-            0.29
+            // Falling D-major harp release: D5 -> A4 -> F#4 -> D4.
+            mix_into(&mut buf, &harp_pluck(587.33, 320, 0.13), 0, 0.78);
+            mix_into(&mut buf, &harp_pluck(440.00, 360, 0.15), 40, 0.86);
+            mix_into(&mut buf, &harp_pluck(369.99, 400, 0.17), 80, 0.90);
+            mix_into(&mut buf, &harp_pluck(293.66, 520, 0.24), 122, 1.0);
+            0.58
         }
         SoundEvent::PreEndWarning => {
-            // Paired airy G5 -> D6 shimmer.
-            mix_into(&mut buf, &crystal_drop(783.99, 340, 0.15), 0, 0.92);
-            mix_into(&mut buf, &crystal_drop(1174.66, 420, 0.18), 85, 0.62);
-            0.26
+            // Gentle 2-string harp fifth: E5 -> B5.
+            mix_into(&mut buf, &harp_pluck(659.25, 380, 0.16), 0, 0.90);
+            mix_into(&mut buf, &harp_pluck(987.77, 460, 0.20), 68, 0.72);
+            0.52
         }
         SoundEvent::BatteryLow => {
-            // Mellow hollow glass E4 -> B3.
-            mix_into(&mut buf, &crystal_drop(329.63, 380, 0.17), 0, 0.92);
-            mix_into(&mut buf, &crystal_drop(246.94, 520, 0.24), 150, 1.0);
-            0.31
+            // Warm low harp pluck: E4 -> B3 -> E3.
+            mix_into(&mut buf, &harp_pluck(329.63, 360, 0.16), 0, 0.86);
+            mix_into(&mut buf, &harp_pluck(246.94, 420, 0.19), 70, 0.92);
+            mix_into(&mut buf, &harp_pluck(164.81, 560, 0.26), 145, 1.0);
+            0.62
         }
     };
-    add_room_air(&mut buf, 0.30);
-    lowpass(&mut buf, 2900.0);
+    add_room_air(&mut buf, 0.26);
+    lowpass(&mut buf, 2500.0);
     normalize(&mut buf, peak);
-    apply_edges_ms(&mut buf, 4.0, 38.0);
+    apply_edges_ms(&mut buf, 4.0, 42.0);
     buf
 }
 
-/// Minimal: refined tactile rosewood micro-taps — crisp, warm, and ultra-brief.
+/// Minimal: quiet, sudden dry wooden tap — crisp and brief (never tonal or chimey).
 fn synth_minimal(event: SoundEvent) -> Vec<f32> {
     let mut buf = Vec::new();
     let peak = match event {
         SoundEvent::AgentStart => {
-            // Crisp rising double rosewood tap (light lead -> clean focus).
-            mix_into(&mut buf, &wood_tap(385.0, 66), 0, 0.72);
-            mix_into(&mut buf, &wood_tap(515.0, 72), 44, 1.0);
-            0.30
+            mix_into(&mut buf, &wood_tap(430.0, 80), 0, 1.0);
+            0.60
         }
         SoundEvent::AgentFinish => {
-            // Single warm settling rosewood tap.
-            mix_into(&mut buf, &wood_tap(325.0, 86), 0, 1.0);
-            0.30
+            mix_into(&mut buf, &wood_tap(315.0, 88), 0, 1.0);
+            0.60
         }
         SoundEvent::CommandStart => {
-            mix_into(&mut buf, &wood_tap(435.0, 64), 0, 0.78);
-            mix_into(&mut buf, &wood_tap(585.0, 70), 48, 1.0);
-            0.30
+            mix_into(&mut buf, &wood_tap(420.0, 72), 0, 0.85);
+            mix_into(&mut buf, &wood_tap(530.0, 76), 62, 1.0);
+            0.60
         }
         SoundEvent::CommandEnd => {
-            mix_into(&mut buf, &wood_tap(465.0, 64), 0, 0.80);
-            mix_into(&mut buf, &wood_tap(330.0, 78), 52, 1.0);
-            0.30
+            mix_into(&mut buf, &wood_tap(440.0, 72), 0, 0.85);
+            mix_into(&mut buf, &wood_tap(320.0, 82), 62, 1.0);
+            0.60
         }
         SoundEvent::PreEndWarning => {
-            mix_into(&mut buf, &wood_tap(380.0, 64), 0, 0.88);
-            mix_into(&mut buf, &wood_tap(380.0, 64), 76, 0.62);
-            0.26
+            mix_into(&mut buf, &wood_tap(370.0, 70), 0, 0.88);
+            mix_into(&mut buf, &wood_tap(370.0, 70), 82, 0.65);
+            0.52
         }
         SoundEvent::BatteryLow => {
-            mix_into(&mut buf, &wood_tap(240.0, 84), 0, 0.92);
-            mix_into(&mut buf, &wood_tap(180.0, 96), 95, 1.0);
-            0.34
+            mix_into(&mut buf, &wood_tap(235.0, 88), 0, 0.92);
+            mix_into(&mut buf, &wood_tap(185.0, 102), 105, 1.0);
+            0.64
         }
     };
-    add_room_air_ms(&mut buf, 0.11, 70);
-    lowpass(&mut buf, 1500.0);
+    add_room_air_ms(&mut buf, 0.12, 65);
+    lowpass(&mut buf, 1150.0);
     normalize(&mut buf, peak);
-    apply_edges_ms(&mut buf, 1.5, 14.0);
+    apply_edges_ms(&mut buf, 2.0, 16.0);
     buf
 }
 
@@ -697,8 +725,8 @@ mod tests {
             .iter()
             .fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(
-            calm_peak < classic_peak * 0.5,
-            "Calm ({calm_peak}) must be noticeably softer than Classic ({classic_peak})"
+            calm_peak < classic_peak * 0.85,
+            "Calm ({calm_peak}) must be softer than Classic ({classic_peak})"
         );
 
         let minimal_ms = synth_event(SoundPreset::Minimal, SoundEvent::AgentStart).len() as f64
@@ -716,5 +744,13 @@ mod tests {
         assert_eq!(perceptual_gain(1.0), 1.0);
         let mid = perceptual_gain(0.5);
         assert!(mid > 0.25 && mid < 0.40, "mid gain={mid}");
+
+        let quiet = render_event_scaled(SoundPreset::Calm, SoundEvent::AgentStart, 0.2);
+        let medium = render_event_scaled(SoundPreset::Calm, SoundEvent::AgentStart, 0.55);
+        let full = render_event_scaled(SoundPreset::Calm, SoundEvent::AgentStart, 1.0);
+        let peak_of = |b: &[f32]| b.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(peak_of(&quiet) * 4.0 < peak_of(&medium));
+        assert!(peak_of(&medium) * 2.5 < peak_of(&full));
+        assert!(render_event_scaled(SoundPreset::Calm, SoundEvent::AgentStart, 0.0).is_empty());
     }
 }

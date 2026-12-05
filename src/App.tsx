@@ -72,9 +72,7 @@ export function App() {
   // Auto-hide scrollbars cleanly after 5 seconds of no scrolling.
   useEffect(() => {
     const timers = new WeakMap<Element, number>();
-    const onScroll = (event: Event) => {
-      const target = event.target;
-      if (!(target instanceof Element)) return;
+    const markScrolling = (target: Element) => {
       target.classList.add("is-scrolling");
       const prev = timers.get(target);
       if (prev !== undefined) window.clearTimeout(prev);
@@ -84,9 +82,17 @@ export function App() {
       }, 5000);
       timers.set(target, id);
     };
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Element) markScrolling(event.target);
+    };
+    const onWheel = () => {
+      if (contentRef.current) markScrolling(contentRef.current);
+    };
     document.addEventListener("scroll", onScroll, true);
+    document.addEventListener("wheel", onWheel, { passive: true });
     return () => {
       document.removeEventListener("scroll", onScroll, true);
+      document.removeEventListener("wheel", onWheel);
     };
   }, []);
 

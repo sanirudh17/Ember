@@ -14,8 +14,8 @@ import type { CliInstallStatus, SoundPreset, Theme } from "../types";
 const SOUND_PRESETS: { value: SoundPreset; label: string; hint: string }[] = [
   { value: "calm", label: "Calm", hint: "Warm felt piano — soft and unhurried." },
   { value: "smooth", label: "Smooth", hint: "Velvet ambient swell — lush and gentle." },
-  { value: "crystal", label: "Crystal", hint: "Delicate crystal chimes — light and airy." },
-  { value: "minimal", label: "Minimal", hint: "Crisp wooden tap — subtle and brief." },
+  { value: "crystal", label: "Crystal", hint: "Delicate harp brush — light and sparkling." },
+  { value: "minimal", label: "Minimal", hint: "Sudden wooden tap — dry and brief." },
   { value: "classic", label: "Classic", hint: "Original Ember chimes." },
   { value: "silent", label: "Silent", hint: "Notifications only, no sound." },
 ];
@@ -80,7 +80,31 @@ export function SettingsPage() {
   const [cliJustInstalled, setCliJustInstalled] = useState(false);
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
   const [presetMenuUp, setPresetMenuUp] = useState(false);
+  const [draftVolume, setDraftVolume] = useState<number | null>(null);
   const presetDropdownRef = useRef<HTMLDivElement | null>(null);
+  const effectiveVolume = draftVolume ?? settings.notifications.volume;
+
+  const commitVolume = (vol: number, preview: boolean) => {
+    setDraftVolume(null);
+    apply({
+      notifications: {
+        ...settings.notifications,
+        volume: vol,
+      },
+    });
+    if (
+      preview &&
+      settings.notifications.sounds_enabled &&
+      settings.notifications.sound_preset !== "silent" &&
+      vol > 0
+    ) {
+      void api.previewSoundPreset(
+        settings.notifications.sound_preset,
+        "agent_start",
+        vol,
+      );
+    }
+  };
 
   const togglePresetMenu = () => {
     setPresetMenuOpen((open) => {
@@ -303,11 +327,11 @@ export function SettingsPage() {
                     void api.previewSoundPreset(
                       activePreset.value,
                       "agent_start",
-                      settings.notifications.volume,
+                      effectiveVolume,
                     )
                   }
                 >
-                  <Volume2 size={14} aria-hidden="true" />
+                  <Volume2 size={15} aria-hidden="true" />
                 </button>
               )}
               <button
@@ -399,38 +423,39 @@ export function SettingsPage() {
                 aria-label="Sound volume"
                 className="volume-slider"
                 style={{
-                  "--vol-pct": `${Math.round(settings.notifications.volume * 100)}%`,
+                  "--vol-pct": `${Math.round(effectiveVolume * 100)}%`,
                 } as CSSProperties}
                 disabled={
                   !settings.notifications.sounds_enabled ||
                   settings.notifications.sound_preset === "silent"
                 }
-                value={Math.round(settings.notifications.volume * 100)}
+                value={Math.round(effectiveVolume * 100)}
                 onChange={(e) => {
-                  const vol = Number(e.target.value) / 100;
-                  apply({
-                    notifications: {
-                      ...settings.notifications,
-                      volume: vol,
-                    },
-                  });
+                  setDraftVolume(Number(e.target.value) / 100);
                 }}
-                onPointerUp={() => {
+                onPointerUp={(e) => {
+                  commitVolume(Number(e.currentTarget.value) / 100, true);
+                }}
+                onKeyUp={(e) => {
                   if (
-                    settings.notifications.sounds_enabled &&
-                    settings.notifications.sound_preset !== "silent" &&
-                    settings.notifications.volume > 0
+                    e.key === "ArrowLeft" ||
+                    e.key === "ArrowRight" ||
+                    e.key === "ArrowUp" ||
+                    e.key === "ArrowDown" ||
+                    e.key === "Home" ||
+                    e.key === "End"
                   ) {
-                    void api.previewSoundPreset(
-                      settings.notifications.sound_preset,
-                      "agent_start",
-                      settings.notifications.volume,
-                    );
+                    commitVolume(Number(e.currentTarget.value) / 100, true);
+                  }
+                }}
+                onBlur={(e) => {
+                  if (draftVolume !== null) {
+                    commitVolume(Number(e.currentTarget.value) / 100, false);
                   }
                 }}
               />
               <span className="volume-value">
-                {Math.round(settings.notifications.volume * 100)}%
+                {Math.round(effectiveVolume * 100)}%
               </span>
             </div>
           </div>
@@ -480,12 +505,11 @@ export function SettingsPage() {
             />
           </div>
         </div>
+        <div className="safety-note">Battery Saver always takes priority. Closed-lid holds are limited to {snapshot.lid.cap_hours} hours.</div>
+        {snapshot.capabilities.modern_standby && (
+          <div className="safety-note">Windows limits battery-powered holds on this Modern Standby device. Plug in for extended runs.</div>
+        )}
       </section>
-
-      <div className="safety-note">Battery Saver always takes priority. Closed-lid holds are limited to {snapshot.lid.cap_hours} hours.</div>
-      {snapshot.capabilities.modern_standby && (
-        <div className="safety-note">Windows limits battery-powered holds on this Modern Standby device. Plug in for extended runs.</div>
-      )}
 
       <section className="section wide settings-group">
         <h2 className="h2">Command line</h2>
