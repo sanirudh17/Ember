@@ -705,12 +705,12 @@
 
 .navlink {
   border: 1px solid transparent;
-  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
+  transition: background-color 130ms ease, color 130ms ease;
 }
 
 .navlink.is-active {
-  border-color: var(--glass-edge);
-  box-shadow: var(--card-rim);
+  border-color: transparent;
+  box-shadow: none;
 }
 
 .page--awake .active-session {
@@ -1056,7 +1056,6 @@
 .preset-option__preview svg {
   display: block;
   flex: none;
-  transform: translateX(0.5px);
 }
 
 .preset-option__preview:hover {
@@ -1077,9 +1076,8 @@
   padding: 0;
   line-height: 0;
   box-sizing: border-box;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: grid;
+  place-items: center;
   border-radius: 6px;
   background: var(--surface);
   border: 1px solid var(--glass-edge);
@@ -1092,7 +1090,6 @@
 .preset-preview-btn svg {
   display: block;
   flex: none;
-  transform: translateX(0.6px);
 }
 
 .preset-preview-btn:hover:not(:disabled) {
@@ -1125,9 +1122,11 @@
   top: 0;
   left: 0;
   right: 0;
+  box-sizing: border-box;
   border-radius: 6px;
   background: var(--glass-strong);
-  box-shadow: var(--seg-thumb-shadow);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--card-rim), var(--seg-thumb-shadow);
   pointer-events: none;
   z-index: 0;
   opacity: 0;
@@ -1148,6 +1147,8 @@
   position: relative;
   z-index: 1;
   background: transparent;
+  border-color: transparent;
+  box-shadow: none;
   transition: color 160ms ease, background-color 140ms ease;
 }
 
@@ -1162,6 +1163,8 @@
 
 .sidebar .navlink.is-active {
   background: transparent;
+  border-color: transparent;
+  box-shadow: none;
   color: var(--ink);
 }
 

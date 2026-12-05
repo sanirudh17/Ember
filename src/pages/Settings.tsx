@@ -331,7 +331,7 @@ export function SettingsPage() {
                     )
                   }
                 >
-                  <Volume2 size={15} aria-hidden="true" />
+                  <Volume2 size={16} aria-hidden="true" />
                 </button>
               )}
               <button
