@@ -1168,11 +1168,12 @@ impl Engine {
                 .unwrap_or(0);
 
             if blocker.is_some() {
+                self.visible_agents.clear();
                 if !self.paused {
                     toasts.push(Notify::Battery);
+                    notifications.push(Notify::Battery);
+                    self.last_notified_at = Some(now);
                 }
-                notifications.push(Notify::Battery);
-                self.last_notified_at = Some(now);
             } else if !self.paused {
                 // Coalesce into one clear final notification instead of a flood
                 // of per-source finish toasts.
@@ -1204,6 +1205,8 @@ impl Engine {
                     notifications.push(evt);
                     self.last_notified_at = Some(now);
                 }
+            } else {
+                self.visible_agents.clear();
             }
             self.visible_agents.clear();
             crate::log::append("DECISION", &format!("DISENGAGE: held_for={}s", held_secs));

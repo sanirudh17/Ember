@@ -334,7 +334,7 @@ pub fn reset_window(window: WebviewWindow, state: State<'_, Ember>) -> Result<()
         engine.dirty = true;
         engine.settings.clone()
     };
-    crate::shell::place_window(&window, &settings);
+    crate::shell::place_window(&window, &settings, true);
     Ok(())
 }
 

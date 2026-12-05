@@ -281,6 +281,18 @@ fn normalize_path_entry(entry: &str) -> String {
     without_trailing.to_ascii_lowercase()
 }
 
+const UNEXPANDED_CLI_BIN_DIR: &str = "%localappdata%\\ember\\bin";
+
+fn entry_matches_target(entry: &str, needle: &str) -> bool {
+    let norm = normalize_path_entry(entry);
+    if norm == needle {
+        return true;
+    }
+    // Also recognize the unexpanded `%LOCALAPPDATA%\Ember\bin` form when
+    // targeting Ember's standard per-user CLI bin folder.
+    needle.ends_with("\\ember\\bin") && norm == UNEXPANDED_CLI_BIN_DIR
+}
+
 /// True when `target_dir` already appears in a semicolon-delimited Windows PATH.
 pub fn path_contains_dir(path_env: &str, target_dir: &str) -> bool {
     let needle = normalize_path_entry(target_dir);
@@ -289,7 +301,7 @@ pub fn path_contains_dir(path_env: &str, target_dir: &str) -> bool {
     }
     path_env
         .split(';')
-        .any(|part| normalize_path_entry(part) == needle)
+        .any(|part| entry_matches_target(part, &needle))
 }
 
 /// Idempotently add `target_dir` to a semicolon-delimited Windows PATH.
@@ -323,7 +335,7 @@ pub fn remove_dir_from_path(path_env: &str, target_dir: &str) -> (String, bool) 
             if trimmed.is_empty() {
                 return false;
             }
-            if normalize_path_entry(trimmed) == needle {
+            if entry_matches_target(trimmed, &needle) {
                 changed = true;
                 false
             } else {
@@ -486,5 +498,20 @@ mod tests {
         let (removed, changed) = remove_dir_from_path(r#""C:\Ember\bin\";C:\Other"#, r"C:\Ember\bin");
         assert!(changed);
         assert_eq!(removed, r"C:\Other");
+    }
+
+    #[test]
+    fn path_matches_unexpanded_localappdata_form() {
+        let expanded = r"C:\Users\alice\AppData\Local\Ember\bin";
+        let existing = r"C:\Tools;%LOCALAPPDATA%\Ember\bin;%USERPROFILE%\.cargo\bin";
+        assert!(path_contains_dir(existing, expanded));
+
+        let (added, changed) = add_dir_to_path(existing, expanded);
+        assert!(!changed);
+        assert_eq!(added, existing);
+
+        let (removed, changed2) = remove_dir_from_path(existing, expanded);
+        assert!(changed2);
+        assert_eq!(removed, r"C:\Tools;%USERPROFILE%\.cargo\bin");
     }
 }

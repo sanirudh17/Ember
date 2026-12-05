@@ -1090,6 +1090,7 @@
 .preset-preview-btn svg {
   display: block;
   flex: none;
+  transform: translateY(0.5px);
 }
 
 .preset-preview-btn:hover:not(:disabled) {

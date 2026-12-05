@@ -40,8 +40,10 @@ pub fn oversized_restore(width: u32, height: u32, monitor_width: u32, monitor_he
         && height >= monitor_height * 90 / 100
 }
 
-/// Restore size, position and maximised state, clamping onto a real monitor.
-pub fn place_window(window: &WebviewWindow, settings: &Settings) {
+/// Restore size, position and (when `allow_maximize` is true) maximised state,
+/// clamping onto a real monitor. `allow_maximize` must be false for `--background`
+/// launches because Win32 `SW_SHOWMAXIMIZED` reveals a hidden window.
+pub fn place_window(window: &WebviewWindow, settings: &Settings, allow_maximize: bool) {
     let ws = &settings.window;
     if window.is_minimized().unwrap_or(false) || window.is_maximized().unwrap_or(false) {
         return;
@@ -73,7 +75,7 @@ pub fn place_window(window: &WebviewWindow, settings: &Settings) {
         ));
         let _ = window.center();
     }
-    if ws.maximized {
+    if allow_maximize && ws.maximized {
         let _ = window.maximize();
     }
 }
@@ -152,8 +154,18 @@ pub fn fit_to_work_area(
 /// foreground. Flipping always-on-top on and off again forces Windows to raise
 /// it, and `SetForegroundWindow` finishes the job.
 pub fn force_show(window: &WebviewWindow) {
+    let was_hidden = !window.is_visible().unwrap_or(true);
     let _ = window.show();
     let _ = window.unminimize();
+    // If Ember launched silently in `--background` while the user's saved
+    // window state was maximized, restore the maximized state on first reveal.
+    if was_hidden
+        && let Some(state) = window.app_handle().try_state::<Ember>()
+        && let Ok(engine) = state.engine.lock()
+        && engine.settings.window.maximized
+    {
+        let _ = window.maximize();
+    }
     let _ = window.set_always_on_top(true);
     let _ = window.set_focus();
     if let Ok(handle) = window.hwnd() {
@@ -206,6 +218,9 @@ pub fn clamp_rect(x: i32, y: i32, w: u32, h: u32, monitors: &[(i32, i32, u32, u3
 
 /// Record the live geometry so the next launch restores it.
 pub fn remember_window(window: &WebviewWindow, ember: &Ember) {
+    if !window.is_visible().unwrap_or(false) {
+        return;
+    }
     let Ok(position) = window.outer_position() else {
         return;
     };

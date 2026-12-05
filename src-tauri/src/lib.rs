@@ -226,8 +226,9 @@ pub fn run() {
                 .get_webview_window(shell::MAIN_WINDOW)
                 .ok_or("the main window is missing from tauri.conf.json")?;
 
-            // Window shell.
-            shell::place_window(&window, &settings);
+            // Window shell. Never maximize during `--background` launches because
+            // Win32 `SW_SHOWMAXIMIZED` would immediately reveal the hidden window.
+            shell::place_window(&window, &settings, !background);
             backdrop::apply_solid(&window);
 
             // Keep the remembered geometry up to date.
