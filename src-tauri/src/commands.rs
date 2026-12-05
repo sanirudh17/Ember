@@ -183,18 +183,24 @@ pub fn refresh_agents(state: State<'_, Ember>) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub fn cli_status() -> crate::cli_install::CliInstallStatus {
-    crate::cli_install::status()
+pub async fn cli_status() -> Result<crate::cli_install::CliInstallStatus, String> {
+    tauri::async_runtime::spawn_blocking(crate::cli_install::status)
+        .await
+        .map_err(|e| format!("CLI status task failed: {e}"))
 }
 
 #[tauri::command]
-pub fn cli_install() -> Result<crate::cli_install::CliInstallStatus, String> {
-    crate::cli_install::install()
+pub async fn cli_install() -> Result<crate::cli_install::CliInstallStatus, String> {
+    tauri::async_runtime::spawn_blocking(crate::cli_install::install)
+        .await
+        .map_err(|e| format!("CLI install task failed: {e}"))?
 }
 
 #[tauri::command]
-pub fn cli_remove() -> Result<crate::cli_install::CliInstallStatus, String> {
-    crate::cli_install::remove()
+pub async fn cli_remove() -> Result<crate::cli_install::CliInstallStatus, String> {
+    tauri::async_runtime::spawn_blocking(crate::cli_install::remove)
+        .await
+        .map_err(|e| format!("CLI remove task failed: {e}"))?
 }
 
 // ---------------------------------------------------------------------------

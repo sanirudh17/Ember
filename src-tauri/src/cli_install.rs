@@ -414,22 +414,29 @@ fn write_user_path(new_path: &str) -> Result<(), String> {
     }
 }
 
+/// Notify Explorer and newly launched shells of the updated `HKCU\Environment`
+/// on a detached background thread so clicking Install/Remove never stalls
+/// Ember's UI thread while waiting on unrelated top-level windows.
 fn broadcast_environment_change() {
-    let env_wide: Vec<u16> = "Environment"
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    unsafe {
-        let _ = SendMessageTimeoutW(
-            HWND_BROADCAST,
-            WM_SETTINGCHANGE,
-            WPARAM(0),
-            LPARAM(env_wide.as_ptr() as isize),
-            SMTO_ABORTIFHUNG,
-            1_000,
-            None,
-        );
-    }
+    let _ = std::thread::Builder::new()
+        .name("ember-env-broadcast".into())
+        .spawn(|| {
+            let env_wide: Vec<u16> = "Environment"
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            unsafe {
+                let _ = SendMessageTimeoutW(
+                    HWND_BROADCAST,
+                    WM_SETTINGCHANGE,
+                    WPARAM(0),
+                    LPARAM(env_wide.as_ptr() as isize),
+                    SMTO_ABORTIFHUNG,
+                    500,
+                    None,
+                );
+            }
+        });
 }
 
 #[cfg(test)]

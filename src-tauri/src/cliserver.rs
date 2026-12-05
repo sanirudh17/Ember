@@ -10,10 +10,13 @@
 //! `%APPDATA%\Ember\hook-token`.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
+};
 use windows::Win32::Storage::FileSystem::{
     FlushFileBuffers, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
 };
@@ -198,13 +201,26 @@ pub fn spawn(with_engine: EngineAccess) {
     spawn_on_pipe(paths::CLI_PIPE_NAME.to_string(), token, with_engine);
 }
 
+/// Hard ceiling on simultaneous CLI pipe client threads so a runaway script
+/// cannot exhaust threads or memory.
+const MAX_CLI_CLIENTS: usize = 64;
+
+struct ClientSlot(Arc<AtomicUsize>);
+
+impl Drop for ClientSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Spawn a CLI pipe server on a specific pipe name (used by production and tests).
 pub fn spawn_on_pipe(pipe_name: String, token: String, with_engine: EngineAccess) {
+    let active_clients = Arc::new(AtomicUsize::new(0));
     let _ = std::thread::Builder::new()
         .name("ember-cli-pipe".into())
         .spawn(move || {
             loop {
-                if let Err(e) = serve_once(&pipe_name, &token, &with_engine) {
+                if let Err(e) = serve_once(&pipe_name, &token, &with_engine, &active_clients) {
                     crate::log::append("CLI", &format!("cli pipe: {e}"));
                     std::thread::sleep(Duration::from_millis(250));
                 }
@@ -212,7 +228,12 @@ pub fn spawn_on_pipe(pipe_name: String, token: String, with_engine: EngineAccess
         });
 }
 
-fn serve_once(pipe_name: &str, token: &str, with_engine: &EngineAccess) -> Result<(), String> {
+fn serve_once(
+    pipe_name: &str,
+    token: &str,
+    with_engine: &EngineAccess,
+    active_clients: &Arc<AtomicUsize>,
+) -> Result<(), String> {
     let wide: Vec<u16> = pipe_name
         .encode_utf16()
         .chain(std::iter::once(0))
@@ -234,7 +255,34 @@ fn serve_once(pipe_name: &str, token: &str, with_engine: &EngineAccess) -> Resul
         return Err("CreateNamedPipeW failed".into());
     }
 
-    let _ = unsafe { ConnectNamedPipe(handle, None) };
+    match unsafe { ConnectNamedPipe(handle, None) } {
+        Ok(()) => {}
+        Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => {}
+        Err(e) => {
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+            return Err(format!("ConnectNamedPipe failed: {e}"));
+        }
+    }
+
+    let current = active_clients.fetch_add(1, Ordering::AcqRel);
+    if current >= MAX_CLI_CLIENTS {
+        active_clients.fetch_sub(1, Ordering::AcqRel);
+        let _ = write_response(
+            handle,
+            &CliResponse::err(
+                EXIT_FAILURE,
+                "Too many concurrent CLI connections. Try again shortly.",
+            ),
+        );
+        unsafe {
+            let _ = DisconnectNamedPipe(handle);
+            let _ = CloseHandle(handle);
+        }
+        return Ok(());
+    }
+    let slot = ClientSlot(Arc::clone(active_clients));
 
     let shared = SendHandle(handle);
     let token = token.to_string();
@@ -242,6 +290,7 @@ fn serve_once(pipe_name: &str, token: &str, with_engine: &EngineAccess) -> Resul
     let worker = std::thread::Builder::new()
         .name("ember-cli-client".into())
         .spawn(move || {
+            let _slot = slot;
             handle_client(shared, &token, &with_engine);
         });
     match worker {

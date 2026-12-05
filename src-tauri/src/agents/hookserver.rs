@@ -12,7 +12,9 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
+};
 use windows::Win32::Storage::FileSystem::{PIPE_ACCESS_INBOUND, ReadFile};
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
@@ -129,8 +131,18 @@ fn serve_once(tx: &Sender<HookMessage>, token: &str) -> Result<(), String> {
     }
 
     // Blocks until a client connects. ERROR_PIPE_CONNECTED means one was
-    // already waiting, which is still success — so the result is informational.
-    let _ = unsafe { ConnectNamedPipe(handle, None) };
+    // already waiting, which is still success; any other error backs off so
+    // the accept loop can never spin.
+    match unsafe { ConnectNamedPipe(handle, None) } {
+        Ok(()) => {}
+        Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => {}
+        Err(e) => {
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+            return Err(format!("ConnectNamedPipe failed: {e}"));
+        }
+    }
 
     let raw = handle; // HANDLE is Copy: the error arm can still close it.
     let tx = tx.clone();
