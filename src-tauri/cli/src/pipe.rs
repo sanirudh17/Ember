@@ -1,7 +1,6 @@
 //! Named-pipe client and `--start-app` launcher for the `ember` CLI.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
@@ -12,8 +11,11 @@ use windows::Win32::Storage::FileSystem::{
     OPEN_EXISTING, ReadFile, WriteFile,
 };
 use windows::Win32::System::Pipes::WaitNamedPipeW;
-use windows::Win32::System::Threading::{CREATE_NO_WINDOW, DETACHED_PROCESS};
-use windows::core::PCWSTR;
+use windows::Win32::System::Threading::{
+    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CreateProcessW, DETACHED_PROCESS,
+    PROCESS_INFORMATION, STARTUPINFOW,
+};
+use windows::core::{PCWSTR, PWSTR};
 
 use crate::protocol::{
     CLI_PIPE_NAME, CliOp, CliRequestWire, CliResponse, MAX_CLI_MESSAGE, PROTOCOL_VERSION,
@@ -201,15 +203,37 @@ fn launch_ember_hidden() -> Result<(), String> {
         "Could not locate Ember.exe to start in the background. Open Ember once so it can register its path.".to_string()
     })?;
 
-    use std::os::windows::process::CommandExt;
-    Command::new(&exe)
-        .arg("--background")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags((CREATE_NO_WINDOW | DETACHED_PROCESS).0)
-        .spawn()
+    // Launch via Win32 CreateProcessW with `bInheritHandles = false` so the
+    // detached Ember app never inherits the caller's stdout/stderr pipes
+    // (which would otherwise hang `$id = ember ... --start-app` in PowerShell).
+    let mut cmd_line: Vec<u16> = format!("\"{}\" --background", exe.display())
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let si = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut pi = PROCESS_INFORMATION::default();
+
+    unsafe {
+        CreateProcessW(
+            PCWSTR::null(),
+            Some(PWSTR(cmd_line.as_mut_ptr())),
+            None,
+            None,
+            false,
+            CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+            None,
+            PCWSTR::null(),
+            &si,
+            &mut pi,
+        )
         .map_err(|e| format!("Failed to start {}: {e}", exe.display()))?;
+        let _ = CloseHandle(pi.hThread);
+        let _ = CloseHandle(pi.hProcess);
+    }
     Ok(())
 }
 
