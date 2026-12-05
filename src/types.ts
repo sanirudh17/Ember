@@ -9,6 +9,14 @@
  */
 
 export type Theme = "system" | "light" | "dark";
+export type SoundPreset = "calm" | "smooth" | "crystal" | "minimal" | "classic" | "silent";
+export type SoundEvent =
+  | "agent_start"
+  | "agent_finish"
+  | "command_start"
+  | "command_end"
+  | "pre_end_warning"
+  | "battery_low";
 
 /** Why Ember is holding back (mirrors `engine::decision::Guard`). */
 export type Guard = "battery_low" | "battery_saver" | "lid_cap";
@@ -37,9 +45,13 @@ export interface WindowState {
   placed: boolean;
 }
 
-/** Notifications are all-or-nothing now: one mute switch gates the lot. */
+/** Separate switches for toasts and synthesized sounds, plus preset & volume. */
 export interface Notifications {
   mute: boolean;
+  sounds_enabled: boolean;
+  toasts_enabled: boolean;
+  sound_preset: SoundPreset;
+  volume: number;
 }
 
 /** The surviving user options. Everything else is fixed policy. */

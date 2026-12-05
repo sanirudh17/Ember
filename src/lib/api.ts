@@ -17,6 +17,8 @@ import type {
   InstallResult,
   Settings,
   Snapshot,
+  SoundEvent,
+  SoundPreset,
   UntilTarget,
   UpdateInfo,
   UpdateProgress,
@@ -102,4 +104,7 @@ export const api = {
   cliStatus: () => call<CliInstallStatus>("cli_status"),
   cliInstall: () => call<CliInstallStatus>("cli_install"),
   cliRemove: () => call<CliInstallStatus>("cli_remove"),
+
+  previewSoundPreset: (preset: SoundPreset, event?: SoundEvent, volume?: number) =>
+    call<void>("preview_sound_preset", { preset, event, volume }),
 };

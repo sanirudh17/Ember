@@ -106,6 +106,7 @@ pub fn run() {
             commands::refresh_agents,
             commands::test_chime,
             commands::test_notification,
+            commands::preview_sound_preset,
             commands::hide_window,
             commands::show_window,
             commands::should_reveal_on_launch,

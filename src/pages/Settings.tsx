@@ -4,11 +4,21 @@
  */
 
 import { type CSSProperties, useEffect, useState } from "react";
+import { Volume2 } from "lucide-react";
 
 import { Button, Segmented, Switch, type SegmentedOption } from "../components/ui";
 import { api } from "../lib/api";
 import { useReady, useStore } from "../lib/store";
-import type { CliInstallStatus, Theme } from "../types";
+import type { CliInstallStatus, SoundPreset, Theme } from "../types";
+
+const SOUND_PRESETS: { value: SoundPreset; label: string; hint: string }[] = [
+  { value: "calm", label: "Calm", hint: "Very soft, low, slow fade — never startling." },
+  { value: "smooth", label: "Smooth", hint: "Gentle rising and falling tones." },
+  { value: "crystal", label: "Crystal", hint: "Light and glassy harmonics." },
+  { value: "minimal", label: "Minimal", hint: "One quiet tactile tick." },
+  { value: "classic", label: "Classic", hint: "Original Ember chimes." },
+  { value: "silent", label: "Silent", hint: "Notifications only, no sound." },
+];
 
 const THEMES = [
   { value: "system" as const, label: "System" },
@@ -180,20 +190,151 @@ export function SettingsPage() {
               onChange={(theme: Theme) => apply({ theme })}
             />
           </div>
-          <div className="srow" data-rise style={{ "--i": 2 } as CSSProperties}>
+        </div>
+      </section>
+
+      <section className="section wide settings-group">
+        <h2 className="h2">Notifications &amp; sounds</h2>
+        <div className="rows">
+          <div className="srow" data-rise style={{ "--i": 0 } as CSSProperties}>
             <div>
               <div className="srow__label">Notifications</div>
               <div className="srow__hint">
-                A toast and a chime when Ember takes hold and lets go.
+                Windows toasts when agents or command holds start, warn before ending, or finish.
               </div>
             </div>
             <Switch
               label="Notifications"
-              checked={!settings.notifications.mute}
+              checked={settings.notifications.toasts_enabled}
               onChange={(next) =>
-                apply({ notifications: { ...settings.notifications, mute: !next } })
+                apply({
+                  notifications: {
+                    ...settings.notifications,
+                    toasts_enabled: next,
+                    mute: !next && !settings.notifications.sounds_enabled,
+                  },
+                })
               }
             />
+          </div>
+          <div className="srow" data-rise style={{ "--i": 1 } as CSSProperties}>
+            <div>
+              <div className="srow__label">Sounds</div>
+              <div className="srow__hint">
+                Synthesised cues so you can tell agents, command holds, and warnings apart by ear.
+              </div>
+            </div>
+            <Switch
+              label="Sounds"
+              checked={settings.notifications.sounds_enabled}
+              onChange={(next) =>
+                apply({
+                  notifications: {
+                    ...settings.notifications,
+                    sounds_enabled: next,
+                    mute: !next && !settings.notifications.toasts_enabled,
+                  },
+                })
+              }
+            />
+          </div>
+          <div className="srow" data-rise style={{ "--i": 2 } as CSSProperties}>
+            <div>
+              <div className="srow__label">Volume</div>
+              <div className="srow__hint">
+                Adjust loudness across all presets.
+              </div>
+            </div>
+            <div className="volume-control">
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={1}
+                aria-label="Sound volume"
+                className="volume-slider"
+                disabled={
+                  !settings.notifications.sounds_enabled ||
+                  settings.notifications.sound_preset === "silent"
+                }
+                value={Math.round(settings.notifications.volume * 100)}
+                onChange={(e) => {
+                  const vol = Number(e.target.value) / 100;
+                  apply({
+                    notifications: {
+                      ...settings.notifications,
+                      volume: vol,
+                    },
+                  });
+                }}
+              />
+              <span className="volume-value">
+                {Math.round(settings.notifications.volume * 100)}%
+              </span>
+            </div>
+          </div>
+          <div className="srow srow--stack" data-rise style={{ "--i": 3 } as CSSProperties}>
+            <div>
+              <div className="srow__label">Sound preset</div>
+              <div className="srow__hint">
+                Each preset synthesises distinct tones for agent start/finish, command holds, pre-end warnings, and low battery.
+              </div>
+            </div>
+            <div
+              className={`preset-grid${!settings.notifications.sounds_enabled ? " is-dimmed" : ""}`}
+              role="radiogroup"
+              aria-label="Sound preset"
+            >
+              {SOUND_PRESETS.map((preset) => {
+                const active = settings.notifications.sound_preset === preset.value;
+                return (
+                  <div
+                    key={preset.value}
+                    className={`preset-card${active ? " is-active" : ""}`}
+                  >
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      className="preset-card__select"
+                      onClick={() =>
+                        apply({
+                          notifications: {
+                            ...settings.notifications,
+                            sound_preset: preset.value,
+                          },
+                        })
+                      }
+                    >
+                      <span className="preset-card__dot" aria-hidden="true" />
+                      <span className="preset-card__copy">
+                        <span className="preset-card__name">{preset.label}</span>
+                        <span className="preset-card__hint">{preset.hint}</span>
+                      </span>
+                    </button>
+                    {preset.value !== "silent" && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        title={`Preview ${preset.label} sound`}
+                        onClick={() =>
+                          void api.previewSoundPreset(
+                            preset.value,
+                            "agent_start",
+                            settings.notifications.volume,
+                          )
+                        }
+                      >
+                        <span className="preset-preview-label">
+                          <Volume2 size={13} aria-hidden="true" />
+                          Preview
+                        </span>
+                      </Button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
       </section>

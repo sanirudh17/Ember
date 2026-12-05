@@ -17,8 +17,8 @@ use crate::Ember;
 use crate::agents::AgentId;
 use crate::backdrop;
 use crate::engine::{FinishSource, Notify};
-use crate::settings::{NOTIFY_VOLUME, Notifications, Settings, Theme};
-use crate::sound;
+use crate::settings::{Notifications, Settings, Theme};
+use crate::sound::{self, SoundEvent};
 
 /// The single window's label, shared by every lookup.
 pub const MAIN_WINDOW: &str = "main";
@@ -241,42 +241,41 @@ pub fn remember_window(window: &WebviewWindow, ember: &Ember) {
 // Notifications
 // ---------------------------------------------------------------------------
 
-/// The chime, title and body a transition maps to.
-pub fn notify_parts(notify: &Notify) -> (crate::settings::Chime, String, String) {
-    use crate::settings::Chime;
+/// The sound event, toast title, and toast body a transition maps to.
+pub fn notify_parts(notify: &Notify) -> (SoundEvent, String, String) {
     match notify {
         Notify::AgentStarted { label } => (
-            Chime::Glass,
+            SoundEvent::AgentStart,
             "Ember".to_string(),
             format!("{label} started working. Holding the PC awake."),
         ),
         Notify::AgentFinished { label } => (
-            Chime::Marimba,
+            SoundEvent::AgentFinish,
             "Ember".to_string(),
             format!("{label} finished."),
         ),
         Notify::CommandStarted { label, until_text } => (
-            Chime::Droplet,
+            SoundEvent::CommandStart,
             "Ember".to_string(),
             format!("Command hold started: {label}, until {until_text}"),
         ),
         Notify::CommandFinished { .. } => (
-            Chime::DoubleTap,
+            SoundEvent::CommandEnd,
             "Ember".to_string(),
             "Command hold ended.".to_string(),
         ),
         Notify::PreEndWarning { label, mins_left } => {
             let unit = if *mins_left == 1 { "minute" } else { "minutes" };
             (
-                Chime::Pulse,
+                SoundEvent::PreEndWarning,
                 "Hold ending soon".to_string(),
                 format!("{label} ends in about {mins_left} {unit}."),
             )
         }
         Notify::AllFinished { source, label } => {
-            let chime = match source {
-                FinishSource::Command => Chime::DoubleTap,
-                _ => Chime::Marimba,
+            let event = match source {
+                FinishSource::Command => SoundEvent::CommandEnd,
+                _ => SoundEvent::AgentFinish,
             };
             let title = match (source, label.as_deref()) {
                 (FinishSource::Agent, Some(name)) => format!("{name} finished"),
@@ -284,41 +283,41 @@ pub fn notify_parts(notify: &Notify) -> (crate::settings::Chime, String, String)
                 _ => "Ember".to_string(),
             };
             (
-                chime,
+                event,
                 title,
                 "Everything finished. The PC can sleep again.".to_string(),
             )
         }
         Notify::Battery => (
-            Chime::LowTone,
+            SoundEvent::BatteryLow,
             "Battery guardrail".to_string(),
             "Ember released the hold because the battery rules said so.".to_string(),
         ),
     }
 }
 
-/// Fire the chime and toast for a transition. A single mute switch gates both.
+/// Fire the sound and/or toast for a transition according to the user's
+/// separate Sounds and Notifications switches.
 pub fn fire(app: &AppHandle, notifications: &Notifications, notify: &Notify) {
-    if notifications.mute {
-        return;
+    let (event, title, body) = notify_parts(notify);
+    if notifications.sounds_active() {
+        sound::play_event(notifications.sound_preset, event, notifications.volume);
     }
-    let (chime, title, body) = notify_parts(notify);
-    sound::play(chime, NOTIFY_VOLUME);
-    toast(app, &title, &body);
+    if notifications.toasts_active() {
+        toast(app, &title, &body);
+    }
 }
 
-/// Preview a chime + toast from Settings (respects the mute switch).
+/// Preview a sound + toast from Settings.
 pub fn preview(
     app: &AppHandle,
     notifications: &Notifications,
     notify: &Notify,
 ) -> Result<(), String> {
-    if notifications.mute {
-        return Err("Notifications are muted".to_string());
+    if !notifications.sounds_active() && !notifications.toasts_active() {
+        return Err("Sounds and notifications are both off".to_string());
     }
-    let (chime, title, body) = notify_parts(notify);
-    sound::play(chime, NOTIFY_VOLUME);
-    toast(app, &title, &body);
+    fire(app, notifications, notify);
     Ok(())
 }
 
@@ -330,7 +329,7 @@ pub fn toast(app: &AppHandle, title: &str, body: &str) {
 
 /// Convenience used by commands that want a plain toast.
 pub fn show_notification(app: &AppHandle, notifications: &Notifications, title: &str, body: &str) {
-    if notifications.mute {
+    if !notifications.toasts_active() {
         return;
     }
     toast(app, title, body);
@@ -420,15 +419,19 @@ pub fn spawn_loop(app: AppHandle, window: WebviewWindow) {
                     }
                 }
 
-                // --- notifications -------------------------------------------
-                if !settings.notifications.mute {
+                // --- notifications & sounds ----------------------------------
+                if settings.notifications.toasts_active() {
                     for notify in &outcome.toasts {
                         let (_, title, body) = notify_parts(notify);
                         toast(&app, &title, &body);
                     }
+                }
+                if settings.notifications.sounds_active() {
+                    let preset = settings.notifications.sound_preset;
+                    let volume = settings.notifications.volume;
                     for notify in &outcome.notifications {
-                        let (chime, _, _) = notify_parts(notify);
-                        sound::play(chime, NOTIFY_VOLUME);
+                        let (event, _, _) = notify_parts(notify);
+                        sound::play_event(preset, event, volume);
                     }
                 }
 

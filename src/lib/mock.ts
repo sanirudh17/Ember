@@ -191,7 +191,13 @@ function defaultSettings(overrides: Partial<Settings> = {}): Settings {
     battery_floor_percent: 15,
     require_charger_for_lid: false,
     keep_display_on: false,
-    notifications: { mute: false },
+    notifications: {
+      mute: false,
+      sounds_enabled: true,
+      toasts_enabled: true,
+      sound_preset: "calm",
+      volume: 0.55,
+    },
     window: { x: null, y: null, width: 1120, height: 720, maximized: false, placed: false },
     ...overrides,
   };
@@ -834,6 +840,9 @@ export function createMockBackend() {
         mockCliInstalled = false;
         return invoke("cli_status", {});
       }
+
+      case "preview_sound_preset":
+        return undefined;
 
       default:
         throw new Error(`mock: unknown command ${command}`);

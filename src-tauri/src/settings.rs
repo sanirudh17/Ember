@@ -23,8 +23,62 @@ pub const GRACE_SECS: u64 = 15;
 pub const STALE_TIMEOUT_MIN: u64 = 20;
 /// Battery floor: releases the hold below this percentage.
 pub const STOP_BELOW_PERCENT: u8 = 15;
-/// Chime volume, 0.0 ..= 1.0.
+/// Legacy fixed chime volume constant, 0.0 ..= 1.0.
 pub const NOTIFY_VOLUME: f32 = 0.7;
+/// Default user-adjustable sound volume, 0.0 ..= 1.0.
+pub const DEFAULT_SOUND_VOLUME: f32 = 0.55;
+
+/// Sound presets synthesised in Rust — no audio files ship with Ember.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum SoundPreset {
+    /// Very soft, low, slow fade — never startling. Default.
+    #[default]
+    Calm,
+    /// Gentle rising and falling tones.
+    Smooth,
+    /// Light and glassy.
+    Crystal,
+    /// One quiet tick.
+    Minimal,
+    /// The original Ember chimes.
+    Classic,
+    /// Notifications only, no sound.
+    Silent,
+}
+
+impl SoundPreset {
+    pub const ALL: [SoundPreset; 6] = [
+        SoundPreset::Calm,
+        SoundPreset::Smooth,
+        SoundPreset::Crystal,
+        SoundPreset::Minimal,
+        SoundPreset::Classic,
+        SoundPreset::Silent,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            SoundPreset::Calm => "calm",
+            SoundPreset::Smooth => "smooth",
+            SoundPreset::Crystal => "crystal",
+            SoundPreset::Minimal => "minimal",
+            SoundPreset::Classic => "classic",
+            SoundPreset::Silent => "silent",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SoundPreset::Calm => "Calm",
+            SoundPreset::Smooth => "Smooth",
+            SoundPreset::Crystal => "Crystal",
+            SoundPreset::Minimal => "Minimal",
+            SoundPreset::Classic => "Classic",
+            SoundPreset::Silent => "Silent",
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "snake_case")]
@@ -106,12 +160,55 @@ fn default_battery_floor_percent() -> u8 {
     STOP_BELOW_PERCENT
 }
 
-/// Notifications are all-or-nothing now: a single mute switch gates both the
-/// toast and the chime.
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+fn default_sound_volume() -> f32 {
+    DEFAULT_SOUND_VOLUME
+}
+
+/// Separate switches for Windows toast notifications and synthesized sounds,
+/// plus sound preset and volume.
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Notifications {
+    /// Legacy single mute switch kept for backwards-compatible JSON loading.
     pub mute: bool,
+    /// Play synthesized sounds on hold events.
+    #[serde(default = "default_true")]
+    pub sounds_enabled: bool,
+    /// Show Windows toast notifications on hold events.
+    #[serde(default = "default_true")]
+    pub toasts_enabled: bool,
+    /// Active synthesized sound preset (defaults to `Calm`).
+    #[serde(default)]
+    pub sound_preset: SoundPreset,
+    /// Master sound volume (`0.0..=1.0`).
+    #[serde(default = "default_sound_volume")]
+    pub volume: f32,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Notifications {
+            mute: false,
+            sounds_enabled: true,
+            toasts_enabled: true,
+            sound_preset: SoundPreset::Calm,
+            volume: DEFAULT_SOUND_VOLUME,
+        }
+    }
+}
+
+impl Notifications {
+    /// True when sounds should actually be synthesized and played.
+    pub fn sounds_active(&self) -> bool {
+        self.sounds_enabled
+            && self.sound_preset != SoundPreset::Silent
+            && self.volume > 0.001
+    }
+
+    /// True when Windows toast notifications should be shown.
+    pub fn toasts_active(&self) -> bool {
+        self.toasts_enabled
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -196,6 +293,13 @@ impl Settings {
         // The floor is a user knob, so a hand-edited file cannot push it to a
         // value that would either never trip or trip immediately.
         self.battery_floor_percent = self.battery_floor_percent.clamp(5, 50);
+        if !self.notifications.volume.is_finite() {
+            self.notifications.volume = DEFAULT_SOUND_VOLUME;
+        }
+        self.notifications.volume = self.notifications.volume.clamp(0.0, 1.0);
+        // Keep legacy `mute` mirror consistent for any external reader.
+        self.notifications.mute =
+            !self.notifications.sounds_enabled && !self.notifications.toasts_enabled;
     }
 
     pub fn load() -> Settings {
@@ -219,8 +323,24 @@ impl Settings {
 /// Parse a settings document, tolerating a leading byte-order mark: many
 /// Windows editors add one, `serde_json` rejects it, and the fallback used to
 /// silently reset every preference in the file to its default.
+///
+/// Also migrates v1.3.0 files that only stored `"notifications": { "mute": true }`
+/// without the newer `sounds_enabled` / `toasts_enabled` switches.
 fn parse_document(text: &str) -> Settings {
-    serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_default()
+    let clean = text.trim_start_matches('\u{feff}');
+    let mut settings: Settings = serde_json::from_str(clean).unwrap_or_default();
+    if let Ok(raw) = serde_json::from_str::<serde_json::Value>(clean)
+        && let Some(notif) = raw.get("notifications").and_then(|v| v.as_object())
+    {
+        let has_split =
+            notif.contains_key("sounds_enabled") || notif.contains_key("toasts_enabled");
+        let legacy_muted = notif.get("mute").and_then(|v| v.as_bool()) == Some(true);
+        if !has_split && legacy_muted {
+            settings.notifications.sounds_enabled = false;
+            settings.notifications.toasts_enabled = false;
+        }
+    }
+    settings
 }
 
 /// Write via a temp file + rename so a crash can never truncate settings.
@@ -338,8 +458,30 @@ mod tests {
         assert_eq!(s.battery_floor_percent, 15);
         assert!(!s.require_charger_for_lid);
         assert!(!s.keep_display_on);
-        // The old notifications blob has no `mute`, so it defaults to false.
+        // The old notifications blob has no `mute`, so it defaults to unmuted
+        // with the new Calm preset and preserved volume.
         assert!(!s.notifications.mute);
+        assert!(s.notifications.sounds_enabled);
+        assert!(s.notifications.toasts_enabled);
+        assert_eq!(s.notifications.sound_preset, SoundPreset::Calm);
+        assert!((s.notifications.volume - 0.5).abs() < 0.001);
+
+        // A v1.3.0 settings file with `"notifications": { "mute": true }`
+        // migrates both switches to off cleanly.
+        let v13_muted = r#"{"notifications":{"mute":true}}"#;
+        let migrated = parse_document(v13_muted);
+        assert!(!migrated.notifications.sounds_enabled);
+        assert!(!migrated.notifications.toasts_enabled);
+        assert_eq!(migrated.notifications.sound_preset, SoundPreset::Calm);
+    }
+
+    #[test]
+    fn sound_presets_are_unique_and_default_to_calm() {
+        assert_eq!(SoundPreset::default(), SoundPreset::Calm);
+        let mut ids: Vec<&str> = SoundPreset::ALL.iter().map(|p| p.id()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 6);
     }
 
     #[test]

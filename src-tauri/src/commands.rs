@@ -198,10 +198,31 @@ pub fn cli_remove() -> Result<crate::cli_install::CliInstallStatus, String> {
 #[tauri::command]
 pub fn test_chime(state: State<'_, Ember>, chime: Chime) -> Result<(), String> {
     let engine = engine_of(&state)?;
-    if engine.settings.notifications.mute {
-        return Err("Chimes are muted".to_string());
+    if !engine.settings.notifications.sounds_active() {
+        return Err("Sounds are off".to_string());
     }
-    sound::play(chime, crate::settings::NOTIFY_VOLUME);
+    sound::play(chime, engine.settings.notifications.volume);
+    Ok(())
+}
+
+/// Preview a sound preset from Settings using the current volume (or an
+/// explicit volume override while dragging the slider).
+#[tauri::command]
+pub fn preview_sound_preset(
+    state: State<'_, Ember>,
+    preset: crate::settings::SoundPreset,
+    event: Option<crate::sound::SoundEvent>,
+    volume: Option<f32>,
+) -> Result<(), String> {
+    let vol = match volume {
+        Some(v) if v.is_finite() => v.clamp(0.0, 1.0),
+        _ => engine_of(&state)?.settings.notifications.volume,
+    };
+    if preset == crate::settings::SoundPreset::Silent {
+        return Ok(());
+    }
+    let ev = event.unwrap_or(crate::sound::SoundEvent::AgentStart);
+    sound::play_event(preset, ev, vol.max(0.05));
     Ok(())
 }
 
