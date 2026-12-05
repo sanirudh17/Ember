@@ -1,8 +1,13 @@
-//! Synthesised sound presets and chimes — no audio assets ship with Ember.
+//! Synthesised studio-grade sound presets and chimes — zero audio assets ship with Ember.
 //!
 //! A single long-lived audio worker thread owns the output stream (cpal streams
 //! are not `Send`) and plays whatever the rest of the app asks for. That means
 //! sounds keep working while the window is minimised or hidden in the tray.
+//!
+//! Preset voices use physical acoustic modelling primitives (warm felt-piano
+//! dual-detuned voices, Rhodes electric-piano tines, soft celesta bells,
+//! muted wooden taps, one-pole low-pass filtering, subtle early-reflection room
+//! air, and a perceptual volume curve) so notifications stay gentle and pleasant.
 
 use std::f64::consts::PI;
 use std::num::{NonZeroU16, NonZeroU32};
@@ -64,6 +69,12 @@ fn sender() -> &'static Sender<AudioCmd> {
     })
 }
 
+/// Map linear 0..=1 slider position onto a natural perceptual loudness curve.
+pub fn perceptual_gain(volume: f32) -> f32 {
+    let v = volume.clamp(0.0, 1.0);
+    v.powf(1.7)
+}
+
 /// Kick the worker awake so the first real sound is not late.
 pub fn warm_up() {
     let _ = sender();
@@ -73,20 +84,20 @@ pub fn warm_up() {
 pub fn play(chime: Chime, volume: f32) {
     let _ = sender().send(AudioCmd::PlayChime {
         chime,
-        volume: volume.clamp(0.0, 1.0),
+        volume: perceptual_gain(volume),
     });
 }
 
 /// Queue a preset event sound. `SoundPreset::Silent` and zero volume are no-ops.
 pub fn play_event(preset: SoundPreset, event: SoundEvent, volume: f32) {
-    let vol = volume.clamp(0.0, 1.0);
-    if preset == SoundPreset::Silent || vol <= 0.001 {
+    let gain = perceptual_gain(volume);
+    if preset == SoundPreset::Silent || gain <= 0.001 {
         return;
     }
     let _ = sender().send(AudioCmd::PlayEvent {
         preset,
         event,
-        volume: vol,
+        volume: gain,
     });
 }
 
@@ -126,7 +137,7 @@ fn audio_loop(rx: std::sync::mpsc::Receiver<AudioCmd>) {
 }
 
 // ---------------------------------------------------------------------------
-// Synthesis primitives
+// Acoustic synthesis primitives
 // ---------------------------------------------------------------------------
 
 fn render(ms: u64, f: impl Fn(f64) -> f64) -> Vec<f32> {
@@ -146,7 +157,7 @@ fn tri(f: f64, t: f64) -> f64 {
     (2.0 / PI) * sine(f, t).asin()
 }
 
-/// Phase-continuous linear frequency sweep.
+/// Phase-continuous linear frequency sweep (used by legacy Classic chimes).
 fn sweep(f0: f64, f1: f64, dur: f64, t: f64) -> f64 {
     let clamped = t.min(dur);
     (2.0 * PI * (f0 * clamped + (f1 - f0) * clamped * clamped / (2.0 * dur))).sin()
@@ -161,12 +172,52 @@ fn smooth_attack(t: f64, attack_secs: f64) -> f64 {
     }
 }
 
-/// Smooth bell-shaped envelope (cosine rise + exponential fade).
 fn soft_env(t: f64, attack_secs: f64, decay_tau: f64) -> f64 {
     smooth_attack(t, attack_secs) * expdec(t, decay_tau)
 }
 
-/// Attack ramp + tail fade so nothing clicks.
+/// Two-pole warm low-pass filter to strip digital harshness.
+fn lowpass(buf: &mut [f32], cutoff_hz: f64) {
+    if buf.is_empty() || cutoff_hz <= 0.0 {
+        return;
+    }
+    let dt = 1.0 / SR as f64;
+    let rc = 1.0 / (2.0 * PI * cutoff_hz);
+    let alpha = (dt / (rc + dt)) as f32;
+    for _ in 0..2 {
+        let mut y = 0.0f32;
+        for s in buf.iter_mut() {
+            y += alpha * (*s - y);
+            *s = y;
+        }
+    }
+}
+
+/// Subtle multi-tap early reflections so tones sit in a natural quiet room
+/// instead of sounding dry and synthetic.
+fn add_room_air(buf: &mut Vec<f32>, wet: f32) {
+    if buf.is_empty() || wet <= 0.0 {
+        return;
+    }
+    let taps: [(u64, f32); 4] = [
+        (21, 0.45 * wet),
+        (37, 0.28 * wet),
+        (58, 0.16 * wet),
+        (86, 0.09 * wet),
+    ];
+    let tail_samples = (SR as u64 * 120 / 1000) as usize;
+    let dry = buf.clone();
+    buf.resize(dry.len() + tail_samples, 0.0);
+    for (delay_ms, gain) in taps {
+        let offset = (SR as u64 * delay_ms / 1000) as usize;
+        for (i, &s) in dry.iter().enumerate() {
+            if offset + i < buf.len() {
+                buf[offset + i] += s * gain;
+            }
+        }
+    }
+}
+
 fn apply_edges(buf: &mut [f32]) {
     apply_edges_ms(buf, 4.0, 14.0);
 }
@@ -210,6 +261,53 @@ fn mix_into(dst: &mut Vec<f32>, src: &[f32], offset_ms: u64, gain: f32) {
 }
 
 // ---------------------------------------------------------------------------
+// Acoustic voice builders
+// ---------------------------------------------------------------------------
+
+/// Warm felt-piano note: subtle dual-detuned fundamental + soft decaying 2nd harmonic.
+fn felt_note(freq: f64, ms: u64, attack_secs: f64, decay_tau: f64) -> Vec<f32> {
+    render(ms, |t| {
+        let body = 0.55 * sine(freq, t) + 0.45 * sine(freq + 0.45, t);
+        let warmth = 0.16 * sine(freq * 2.0, t) * expdec(t, decay_tau * 0.42);
+        let hammer = 0.04 * sine(freq * 3.0, t) * expdec(t, 0.032);
+        (body + warmth + hammer) * soft_env(t, attack_secs, decay_tau)
+    })
+}
+
+/// Silky Rhodes electric-piano note: smooth body + subtle bell tine + gentle tremolo glow.
+fn rhodes_note(freq: f64, ms: u64, decay_tau: f64) -> Vec<f32> {
+    render(ms, |t| {
+        let glow = 0.94 + 0.06 * sine(3.4, t);
+        let fundamental = 0.56 * sine(freq, t) + 0.44 * sine(freq + 0.55, t);
+        let tine = 0.20 * sine(freq * 2.0, t) * expdec(t, decay_tau * 0.35)
+            + 0.07 * sine(freq * 3.0, t) * expdec(t, 0.045);
+        (fundamental + tine) * glow * soft_env(t, 0.016, decay_tau)
+    })
+}
+
+/// Delicate celesta / water-glass note in the pleasant mid-high sweet spot (never shrill).
+fn celesta_note(freq: f64, ms: u64, decay_tau: f64) -> Vec<f32> {
+    render(ms, |t| {
+        let body = 0.58 * sine(freq, t) + 0.42 * sine(freq + 0.7, t);
+        let overtone = 0.18 * sine(freq * 2.0, t) * expdec(t, decay_tau * 0.32)
+            + 0.05 * sine(freq * 3.0, t) * expdec(t, 0.040);
+        (body + overtone) * soft_env(t, 0.010, decay_tau)
+    })
+}
+
+/// Physical muted woodblock / bamboo tap: fast natural membrane settle, never beepy.
+fn wood_tap(body_hz: f64, ms: u64) -> Vec<f32> {
+    render(ms, |t| {
+        // Exponential pitch settle from +14% down to body_hz over ~7ms (like struck wood).
+        let tau_p = 0.007;
+        let phase = 2.0 * PI * (body_hz * t + body_hz * 0.14 * tau_p * (1.0 - (-t / tau_p).exp()));
+        let body = phase.sin() * expdec(t, 0.017);
+        let knock = 0.22 * sine(body_hz * 2.42, t) * expdec(t, 0.0055);
+        (body + knock) * smooth_attack(t, 0.0018)
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Preset synthesis (6 presets × 6 events)
 // ---------------------------------------------------------------------------
 
@@ -237,243 +335,189 @@ fn classic_chime(event: SoundEvent) -> Chime {
     }
 }
 
-/// Calm: very soft, warm low-mid tones with slow bloom and gentle fade — never startling.
+/// Calm (Default): soft felt piano notes in warm D-major pentatonic — never startling.
 fn synth_calm(event: SoundEvent) -> Vec<f32> {
-    let (mut buf, peak) = match event {
+    let mut buf = Vec::new();
+    let peak = match event {
         SoundEvent::AgentStart => {
-            // Soft low-register C4 -> E4 warm bloom.
-            let mut b = render(540, |t| {
-                (sine(261.63, t) + 0.14 * sine(523.25, t)) * soft_env(t, 0.075, 0.24)
-            });
-            let second = render(560, |t| {
-                (sine(329.63, t) + 0.10 * sine(659.25, t)) * soft_env(t, 0.085, 0.28)
-            });
-            mix_into(&mut b, &second, 150, 0.82);
-            (b, 0.44)
+            // Soft warm D4 -> A4 open fifth bloom.
+            mix_into(&mut buf, &felt_note(293.66, 460, 0.028, 0.22), 0, 1.0);
+            mix_into(&mut buf, &felt_note(440.00, 560, 0.032, 0.26), 115, 0.85);
+            0.30
         }
         SoundEvent::AgentFinish => {
-            // Warm settling E4 -> B3 -> A3 whisper.
-            let mut b = render(460, |t| {
-                (sine(329.63, t) + 0.10 * sine(659.25, t)) * soft_env(t, 0.065, 0.22)
-            });
-            let second = render(620, |t| {
-                (sine(220.0, t) + 0.12 * sine(440.0, t)) * soft_env(t, 0.085, 0.30)
-            });
-            mix_into(&mut b, &second, 175, 0.90);
-            (b, 0.44)
+            // Soft settling A4 -> F#4 -> D4 felt cadence.
+            mix_into(&mut buf, &felt_note(440.00, 360, 0.024, 0.18), 0, 0.86);
+            mix_into(&mut buf, &felt_note(369.99, 400, 0.026, 0.20), 105, 0.88);
+            mix_into(&mut buf, &felt_note(293.66, 580, 0.030, 0.28), 210, 1.0);
+            0.30
         }
         SoundEvent::CommandStart => {
-            // Soft warm D4 -> A4 open fifth pad.
-            let mut b = render(480, |t| {
-                (sine(293.66, t) + 0.12 * sine(587.33, t)) * soft_env(t, 0.060, 0.22)
-            });
-            let second = render(520, |t| {
-                (sine(440.0, t) + 0.08 * sine(880.0, t)) * soft_env(t, 0.070, 0.25)
-            });
-            mix_into(&mut b, &second, 130, 0.72);
-            (b, 0.44)
+            // Warm E4 -> B4 open fifth.
+            mix_into(&mut buf, &felt_note(329.63, 420, 0.024, 0.20), 0, 1.0);
+            mix_into(&mut buf, &felt_note(493.88, 520, 0.028, 0.24), 105, 0.82);
+            0.30
         }
         SoundEvent::CommandEnd => {
-            // Soft descending G4 -> D4 cadence.
-            let mut b = render(420, |t| {
-                (sine(392.0, t) + 0.08 * sine(784.0, t)) * soft_env(t, 0.055, 0.20)
-            });
-            let second = render(560, |t| {
-                (sine(293.66, t) + 0.12 * sine(587.33, t)) * soft_env(t, 0.070, 0.27)
-            });
-            mix_into(&mut b, &second, 145, 0.86);
-            (b, 0.44)
+            // Gentle resolving B4 -> E4.
+            mix_into(&mut buf, &felt_note(493.88, 360, 0.024, 0.18), 0, 0.82);
+            mix_into(&mut buf, &felt_note(329.63, 540, 0.028, 0.26), 115, 1.0);
+            0.30
         }
         SoundEvent::PreEndWarning => {
-            // One slow, ultra-quiet low breath on B3.
-            let b = render(720, |t| {
-                (sine(246.94, t) + 0.10 * sine(493.88, t)) * soft_env(t, 0.110, 0.30)
-            });
-            (b, 0.36)
+            // Single tender warm F#4 felt note.
+            mix_into(&mut buf, &felt_note(369.99, 540, 0.036, 0.25), 0, 1.0);
+            0.26
         }
         SoundEvent::BatteryLow => {
-            // Two soft low-register swells (F3 -> D3).
-            let mut b = render(460, |t| {
-                (sine(174.61, t) + 0.16 * sine(349.23, t)) * soft_env(t, 0.065, 0.22)
-            });
-            let second = render(580, |t| {
-                (sine(146.83, t) + 0.18 * sine(293.66, t)) * soft_env(t, 0.075, 0.28)
-            });
-            mix_into(&mut b, &second, 240, 0.92);
-            (b, 0.48)
+            // Gentle muted low D3 -> A2.
+            mix_into(&mut buf, &felt_note(196.00, 420, 0.030, 0.20), 0, 0.95);
+            mix_into(&mut buf, &felt_note(146.83, 580, 0.035, 0.27), 180, 1.0);
+            0.32
         }
     };
+    add_room_air(&mut buf, 0.22);
+    lowpass(&mut buf, 1150.0);
     normalize(&mut buf, peak);
-    apply_edges_ms(&mut buf, 18.0, 40.0);
+    apply_edges_ms(&mut buf, 10.0, 45.0);
     buf
 }
 
-/// Smooth: gentle rising and falling legato tones.
+/// Smooth: silky rolled Rhodes electric-piano intervals with a warm studio glow.
 fn synth_smooth(event: SoundEvent) -> Vec<f32> {
-    let (mut buf, peak) = match event {
+    let mut buf = Vec::new();
+    let peak = match event {
         SoundEvent::AgentStart => {
-            let b = render(520, |t| {
-                (sweep(329.63, 493.88, 0.34, t) + 0.16 * sweep(659.25, 987.77, 0.34, t))
-                    * soft_env(t, 0.035, 0.22)
-            });
-            (b, 0.60)
+            // Rolled C4 -> E4 -> G4 soft major triad.
+            mix_into(&mut buf, &rhodes_note(261.63, 480, 0.22), 0, 0.88);
+            mix_into(&mut buf, &rhodes_note(329.63, 480, 0.23), 70, 0.92);
+            mix_into(&mut buf, &rhodes_note(392.00, 560, 0.27), 140, 1.0);
+            0.34
         }
         SoundEvent::AgentFinish => {
-            let b = render(560, |t| {
-                (sweep(493.88, 329.63, 0.38, t) + 0.14 * sweep(987.77, 659.25, 0.38, t))
-                    * soft_env(t, 0.035, 0.24)
-            });
-            (b, 0.60)
+            // Soft settling G4 -> D4 -> C4.
+            mix_into(&mut buf, &rhodes_note(392.00, 380, 0.18), 0, 0.86);
+            mix_into(&mut buf, &rhodes_note(293.66, 400, 0.20), 85, 0.90);
+            mix_into(&mut buf, &rhodes_note(261.63, 560, 0.27), 170, 1.0);
+            0.34
         }
         SoundEvent::CommandStart => {
-            let mut b = render(360, |t| {
-                sweep(392.0, 523.25, 0.24, t) * soft_env(t, 0.025, 0.16)
-            });
-            let tail = render(360, |t| {
-                sine(587.33, t) * soft_env(t, 0.030, 0.16)
-            });
-            mix_into(&mut b, &tail, 150, 0.72);
-            (b, 0.60)
+            // Silky F4 -> C5 lift.
+            mix_into(&mut buf, &rhodes_note(349.23, 420, 0.20), 0, 0.95);
+            mix_into(&mut buf, &rhodes_note(523.25, 520, 0.25), 95, 0.88);
+            0.34
         }
         SoundEvent::CommandEnd => {
-            let mut b = render(340, |t| {
-                sweep(587.33, 440.0, 0.22, t) * soft_env(t, 0.025, 0.15)
-            });
-            let tail = render(420, |t| {
-                sine(349.23, t) * soft_env(t, 0.030, 0.19)
-            });
-            mix_into(&mut b, &tail, 150, 0.80);
-            (b, 0.60)
+            // Silky C5 -> G4 release.
+            mix_into(&mut buf, &rhodes_note(523.25, 360, 0.18), 0, 0.86);
+            mix_into(&mut buf, &rhodes_note(392.00, 520, 0.26), 100, 1.0);
+            0.34
         }
         SoundEvent::PreEndWarning => {
-            let b = render(600, |t| {
-                let f = 370.0 + 35.0 * (PI * (t / 0.6).min(1.0)).sin();
-                sine(f, t) * soft_env(t, 0.060, 0.24)
-            });
-            (b, 0.46)
+            // Delicate A4 -> G4 warm nudge.
+            mix_into(&mut buf, &rhodes_note(440.00, 340, 0.16), 0, 0.84);
+            mix_into(&mut buf, &rhodes_note(392.00, 480, 0.22), 115, 0.92);
+            0.28
         }
         SoundEvent::BatteryLow => {
-            let b = render(740, |t| {
-                (0.8 * sweep(261.63, 155.56, 0.56, t) + 0.2 * tri(155.56, t))
-                    * soft_env(t, 0.040, 0.30)
-            });
-            (b, 0.62)
+            // Warm Rhodes E3 -> C3 low cadence.
+            mix_into(&mut buf, &rhodes_note(220.00, 420, 0.20), 0, 0.92);
+            mix_into(&mut buf, &rhodes_note(164.81, 580, 0.28), 165, 1.0);
+            0.36
         }
     };
+    add_room_air(&mut buf, 0.24);
+    lowpass(&mut buf, 1450.0);
     normalize(&mut buf, peak);
-    apply_edges_ms(&mut buf, 10.0, 28.0);
+    apply_edges_ms(&mut buf, 8.0, 42.0);
     buf
 }
 
-/// Crystal: light, airy, glassy harmonics.
+/// Crystal: airy celesta bell tones in a pleasant mid-high sweet spot (light, never shrill).
 fn synth_crystal(event: SoundEvent) -> Vec<f32> {
-    let (mut buf, peak) = match event {
+    let mut buf = Vec::new();
+    let peak = match event {
         SoundEvent::AgentStart => {
-            let mut b = render(540, |t| {
-                (sine(880.0, t) + 0.35 * sine(1760.0, t) + 0.14 * sine(2637.0, t))
-                    * soft_env(t, 0.012, 0.18)
-            });
-            let shimmer = render(560, |t| {
-                (sine(1318.5, t) + 0.30 * sine(2637.0, t)) * soft_env(t, 0.016, 0.20)
-            });
-            mix_into(&mut b, &shimmer, 115, 0.72);
-            (b, 0.56)
+            // Airy D5 -> A5 shimmer.
+            mix_into(&mut buf, &celesta_note(587.33, 420, 0.19), 0, 1.0);
+            mix_into(&mut buf, &celesta_note(880.00, 520, 0.23), 90, 0.78);
+            0.32
         }
         SoundEvent::AgentFinish => {
-            let mut b = render(420, |t| {
-                (sine(1318.5, t) + 0.25 * sine(2637.0, t)) * soft_env(t, 0.012, 0.15)
-            });
-            let mid = render(420, |t| {
-                (sine(1046.5, t) + 0.22 * sine(2093.0, t)) * soft_env(t, 0.012, 0.16)
-            });
-            let low = render(560, |t| {
-                (sine(783.99, t) + 0.25 * sine(1568.0, t)) * soft_env(t, 0.015, 0.22)
-            });
-            mix_into(&mut b, &mid, 95, 0.78);
-            mix_into(&mut b, &low, 195, 0.85);
-            (b, 0.56)
+            // Gentle falling A5 -> F#5 -> D5 dewdrop.
+            mix_into(&mut buf, &celesta_note(880.00, 320, 0.15), 0, 0.72);
+            mix_into(&mut buf, &celesta_note(739.99, 360, 0.17), 85, 0.84);
+            mix_into(&mut buf, &celesta_note(587.33, 520, 0.24), 175, 1.0);
+            0.32
         }
         SoundEvent::CommandStart => {
-            let b = render(480, |t| {
-                (sine(1174.66, t) + 0.38 * sine(2349.32, t) + 0.12 * sine(3520.0, t))
-                    * soft_env(t, 0.010, 0.15)
-            });
-            (b, 0.56)
+            // Clean celesta E5 -> B5 pair.
+            mix_into(&mut buf, &celesta_note(659.25, 380, 0.17), 0, 0.96);
+            mix_into(&mut buf, &celesta_note(987.77, 460, 0.20), 85, 0.72);
+            0.32
         }
         SoundEvent::CommandEnd => {
-            let mut b = render(360, |t| {
-                (sine(1174.66, t) + 0.28 * sine(2349.32, t)) * soft_env(t, 0.010, 0.13)
-            });
-            let second = render(460, |t| {
-                (sine(880.0, t) + 0.28 * sine(1760.0, t)) * soft_env(t, 0.012, 0.18)
-            });
-            mix_into(&mut b, &second, 105, 0.82);
-            (b, 0.56)
+            // Soft B5 -> E5 fade.
+            mix_into(&mut buf, &celesta_note(987.77, 300, 0.14), 0, 0.72);
+            mix_into(&mut buf, &celesta_note(659.25, 480, 0.22), 95, 1.0);
+            0.32
         }
         SoundEvent::PreEndWarning => {
-            let b = render(480, |t| {
-                (sine(1567.98, t) + 0.20 * sine(3135.96, t)) * soft_env(t, 0.018, 0.17)
-            });
-            (b, 0.42)
+            // Single delicate G5 glass chime.
+            mix_into(&mut buf, &celesta_note(783.99, 480, 0.21), 0, 1.0);
+            0.27
         }
         SoundEvent::BatteryLow => {
-            let mut b = render(420, |t| {
-                (sine(523.25, t) + 0.30 * sine(1046.5, t)) * soft_env(t, 0.015, 0.18)
-            });
-            let second = render(560, |t| {
-                (sine(392.0, t) + 0.25 * sine(784.0, t)) * soft_env(t, 0.018, 0.24)
-            });
-            mix_into(&mut b, &second, 190, 0.88);
-            (b, 0.58)
+            // Mellow hollow glass D4 -> A3.
+            mix_into(&mut buf, &celesta_note(329.63, 380, 0.18), 0, 0.92);
+            mix_into(&mut buf, &celesta_note(246.94, 520, 0.25), 155, 1.0);
+            0.34
         }
     };
+    add_room_air(&mut buf, 0.26);
+    lowpass(&mut buf, 2200.0);
     normalize(&mut buf, peak);
-    apply_edges_ms(&mut buf, 5.0, 22.0);
+    apply_edges_ms(&mut buf, 6.0, 36.0);
     buf
 }
 
-/// Minimal: one quiet tactile tick (distinct pitch/cadence per event).
+/// Minimal: quiet tactile muted wooden taps (like macOS/Linear clicks — never beepy).
 fn synth_minimal(event: SoundEvent) -> Vec<f32> {
-    let (mut buf, peak) = match event {
+    let mut buf = Vec::new();
+    let peak = match event {
         SoundEvent::AgentStart => {
-            let b = render(65, |t| {
-                (sine(540.0, t) + 0.18 * sine(1080.0, t)) * soft_env(t, 0.004, 0.018)
-            });
-            (b, 0.42)
+            mix_into(&mut buf, &wood_tap(430.0, 80), 0, 1.0);
+            0.30
         }
         SoundEvent::AgentFinish => {
-            let b = render(75, |t| {
-                (sine(380.0, t) + 0.15 * sine(760.0, t)) * soft_env(t, 0.004, 0.022)
-            });
-            (b, 0.42)
+            mix_into(&mut buf, &wood_tap(315.0, 88), 0, 1.0);
+            0.30
         }
         SoundEvent::CommandStart => {
-            let b = render(58, |t| {
-                (sine(720.0, t) + 0.15 * sine(1440.0, t)) * soft_env(t, 0.003, 0.015)
-            });
-            (b, 0.42)
+            mix_into(&mut buf, &wood_tap(420.0, 72), 0, 0.85);
+            mix_into(&mut buf, &wood_tap(530.0, 76), 62, 1.0);
+            0.30
         }
         SoundEvent::CommandEnd => {
-            let b = render(65, |t| {
-                (sine(440.0, t) + 0.12 * sine(880.0, t)) * soft_env(t, 0.004, 0.019)
-            });
-            (b, 0.42)
+            mix_into(&mut buf, &wood_tap(440.0, 72), 0, 0.85);
+            mix_into(&mut buf, &wood_tap(320.0, 82), 62, 1.0);
+            0.30
         }
         SoundEvent::PreEndWarning => {
-            let mut b = render(52, |t| sine(480.0, t) * soft_env(t, 0.004, 0.014));
-            let second = render(52, |t| sine(480.0, t) * soft_env(t, 0.004, 0.014));
-            mix_into(&mut b, &second, 70, 0.70);
-            (b, 0.34)
+            mix_into(&mut buf, &wood_tap(370.0, 70), 0, 0.88);
+            mix_into(&mut buf, &wood_tap(370.0, 70), 82, 0.65);
+            0.26
         }
         SoundEvent::BatteryLow => {
-            let mut b = render(75, |t| sine(240.0, t) * soft_env(t, 0.005, 0.024));
-            let second = render(95, |t| sine(180.0, t) * soft_env(t, 0.005, 0.030));
-            mix_into(&mut b, &second, 110, 0.90);
-            (b, 0.46)
+            mix_into(&mut buf, &wood_tap(235.0, 88), 0, 0.92);
+            mix_into(&mut buf, &wood_tap(185.0, 102), 105, 1.0);
+            0.34
         }
     };
+    add_room_air(&mut buf, 0.12);
+    lowpass(&mut buf, 1150.0);
     normalize(&mut buf, peak);
-    apply_edges_ms(&mut buf, 2.0, 8.0);
+    apply_edges_ms(&mut buf, 2.0, 16.0);
     buf
 }
 
@@ -607,11 +651,11 @@ mod tests {
                     event
                 );
                 let peak = buf.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-                assert!(peak > 0.25, "{:?}/{:?} too quiet ({peak})", preset, event);
+                assert!(peak > 0.20, "{:?}/{:?} too quiet ({peak})", preset, event);
                 assert!(peak <= 1.0, "{:?}/{:?} clips ({peak})", preset, event);
                 let ms = buf.len() as f64 / SR as f64 * 1000.0;
                 assert!(
-                    (40.0..=1500.0).contains(&ms),
+                    (50.0..=1500.0).contains(&ms),
                     "{:?}/{:?} duration out of bounds ({ms}ms)",
                     preset,
                     event
@@ -629,13 +673,24 @@ mod tests {
             .iter()
             .fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(
-            calm_peak < classic_peak,
-            "Calm ({calm_peak}) must be softer than Classic ({classic_peak})"
+            calm_peak < classic_peak * 0.5,
+            "Calm ({calm_peak}) must be noticeably softer than Classic ({classic_peak})"
         );
 
         let minimal_ms = synth_event(SoundPreset::Minimal, SoundEvent::AgentStart).len() as f64
             / SR as f64
             * 1000.0;
-        assert!(minimal_ms < 100.0, "Minimal tick should be brief ({minimal_ms}ms)");
+        assert!(
+            minimal_ms < 250.0,
+            "Minimal wooden tap should be brief ({minimal_ms}ms)"
+        );
+    }
+
+    #[test]
+    fn perceptual_volume_curve_is_monotonic_and_gentle_at_midpoint() {
+        assert_eq!(perceptual_gain(0.0), 0.0);
+        assert_eq!(perceptual_gain(1.0), 1.0);
+        let mid = perceptual_gain(0.5);
+        assert!(mid > 0.25 && mid < 0.40, "mid gain={mid}");
     }
 }

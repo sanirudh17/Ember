@@ -12,10 +12,10 @@ import { useReady, useStore } from "../lib/store";
 import type { CliInstallStatus, SoundPreset, Theme } from "../types";
 
 const SOUND_PRESETS: { value: SoundPreset; label: string; hint: string }[] = [
-  { value: "calm", label: "Calm", hint: "Very soft, low, slow fade — never startling." },
-  { value: "smooth", label: "Smooth", hint: "Gentle rising and falling tones." },
-  { value: "crystal", label: "Crystal", hint: "Light and glassy harmonics." },
-  { value: "minimal", label: "Minimal", hint: "One quiet tactile tick." },
+  { value: "calm", label: "Calm", hint: "Soft felt piano — warm and unhurried." },
+  { value: "smooth", label: "Smooth", hint: "Silky Rhodes notes with a gentle glow." },
+  { value: "crystal", label: "Crystal", hint: "Airy celesta chimes, light and clear." },
+  { value: "minimal", label: "Minimal", hint: "Quiet wooden tap — subtle and brief." },
   { value: "classic", label: "Classic", hint: "Original Ember chimes." },
   { value: "silent", label: "Silent", hint: "Notifications only, no sound." },
 ];
@@ -528,13 +528,15 @@ export function SettingsPage() {
                 </Button>
               ) : (
                 <>
-                  <Button
-                    variant={cli.needs_repair ? "primary" : "quiet"}
-                    disabled={cliBusy !== null || !cli.source_available}
-                    onClick={() => void runCliInstall("repair")}
-                  >
-                    {cliBusy === "repair" ? "Repairing…" : "Repair"}
-                  </Button>
+                  {cli.needs_repair && (
+                    <Button
+                      variant="primary"
+                      disabled={cliBusy !== null || !cli.source_available}
+                      onClick={() => void runCliInstall("repair")}
+                    >
+                      {cliBusy === "repair" ? "Repairing…" : "Repair"}
+                    </Button>
+                  )}
                   <Button
                     variant="ghost"
                     disabled={cliBusy !== null}
