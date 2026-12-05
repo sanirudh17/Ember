@@ -21,6 +21,7 @@
 pub mod agents;
 pub mod backdrop;
 pub mod battery;
+pub mod cli_install;
 pub mod cliserver;
 pub mod commands;
 pub mod engine;
@@ -119,6 +120,9 @@ pub fn run() {
             commands::app_version,
             commands::check_update,
             commands::install_update,
+            commands::cli_status,
+            commands::cli_install,
+            commands::cli_remove,
         ])
         .setup(move |app| {
             log::install_panic_hook();
@@ -130,6 +134,10 @@ pub fn run() {
                 paths::ensure_parent(&path_file);
                 let _ = settings::write_atomic(&path_file, exe.to_string_lossy().as_bytes());
             }
+
+            // Refresh the per-user `ember.exe` copy if already installed (keeps
+            // the CLI aligned with Ember after in-place app updates).
+            cli_install::refresh_if_installed();
 
             // Layer 1 of lid-proof recovery: if a state file survived a crash,
             // put the user's lid action back before doing anything else.

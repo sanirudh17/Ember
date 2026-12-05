@@ -173,6 +173,25 @@ pub fn refresh_agents(state: State<'_, Ember>) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
+// Command-line tool (`ember`) installer
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn cli_status() -> crate::cli_install::CliInstallStatus {
+    crate::cli_install::status()
+}
+
+#[tauri::command]
+pub fn cli_install() -> Result<crate::cli_install::CliInstallStatus, String> {
+    crate::cli_install::install()
+}
+
+#[tauri::command]
+pub fn cli_remove() -> Result<crate::cli_install::CliInstallStatus, String> {
+    crate::cli_install::remove()
+}
+
+// ---------------------------------------------------------------------------
 // Notifications
 // ---------------------------------------------------------------------------
 

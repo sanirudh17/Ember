@@ -12,6 +12,7 @@ import type {
   AgentId,
   AgentSnapshot,
   ChangePreview,
+  CliInstallStatus,
   DiffLine,
   InstallResult,
   ManualSnapshot,
@@ -547,6 +548,7 @@ export function createMockBackend() {
   const params = new URLSearchParams(window.location.search);
   const state = (params.get("state") ?? "idle") as DemoState;
   const world = buildWorld(state);
+  let mockCliInstalled = false;
   // The review browser may not follow the OS scheme; `?theme=` forces one.
   const theme = params.get("theme");
   if (theme === "light" || theme === "dark") world.settings.theme = theme;
@@ -802,6 +804,36 @@ export function createMockBackend() {
 
       case "install_update":
         throw new Error("mock: updates only install in the real app");
+
+      case "cli_status": {
+        const cli: CliInstallStatus = {
+          installed: mockCliInstalled,
+          needs_repair: false,
+          binary_present: mockCliInstalled,
+          in_path: mockCliInstalled,
+          installed_version: mockCliInstalled ? "1.3.0" : null,
+          bundled_version: "1.3.0",
+          install_path: "%LOCALAPPDATA%\\Ember\\bin\\ember.exe",
+          bin_dir: "%LOCALAPPDATA%\\Ember\\bin",
+          source_available: true,
+          detail: mockCliInstalled
+            ? "Installed (v1.3.0). Open a new terminal to run `ember`."
+            : "Install the `ember` command for coding agents and scripts (per-user, no admin rights).",
+        };
+        return cli;
+      }
+
+      case "cli_install": {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        mockCliInstalled = true;
+        return invoke("cli_status", {});
+      }
+
+      case "cli_remove": {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        mockCliInstalled = false;
+        return invoke("cli_status", {});
+      }
 
       default:
         throw new Error(`mock: unknown command ${command}`);

@@ -8,7 +8,7 @@ import { type CSSProperties, useEffect, useState } from "react";
 import { Button, Segmented, Switch, type SegmentedOption } from "../components/ui";
 import { api } from "../lib/api";
 import { useReady, useStore } from "../lib/store";
-import type { Theme } from "../types";
+import type { CliInstallStatus, Theme } from "../types";
 
 const THEMES = [
   { value: "system" as const, label: "System" },
@@ -64,6 +64,47 @@ export function SettingsPage() {
   } = useStore();
   const [log, setLog] = useState<LogLine[]>([]);
   const [version, setVersion] = useState<string | null>(null);
+  const [cli, setCli] = useState<CliInstallStatus | null>(null);
+  const [cliBusy, setCliBusy] = useState<"install" | "repair" | "remove" | null>(null);
+  const [cliError, setCliError] = useState<string | null>(null);
+  const [cliJustInstalled, setCliJustInstalled] = useState(false);
+
+  useEffect(() => {
+    void api
+      .cliStatus()
+      .then(setCli)
+      .catch(() => {
+        // Non-fatal if status check fails on first load.
+      });
+  }, []);
+
+  const runCliInstall = async (mode: "install" | "repair") => {
+    setCliBusy(mode);
+    setCliError(null);
+    try {
+      const next = await api.cliInstall();
+      setCli(next);
+      setCliJustInstalled(true);
+    } catch (err) {
+      setCliError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCliBusy(null);
+    }
+  };
+
+  const runCliRemove = async () => {
+    setCliBusy("remove");
+    setCliError(null);
+    try {
+      const next = await api.cliRemove();
+      setCli(next);
+      setCliJustInstalled(false);
+    } catch (err) {
+      setCliError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCliBusy(null);
+    }
+  };
 
   useEffect(() => {
     let alive = true;
@@ -206,6 +247,66 @@ export function SettingsPage() {
       {snapshot.capabilities.modern_standby && (
         <div className="safety-note">Windows limits battery-powered holds on this Modern Standby device. Plug in for extended runs.</div>
       )}
+
+      <section className="section wide settings-group">
+        <h2 className="h2">Command line</h2>
+        <div className="rows">
+          <div className="srow" data-rise style={{ "--i": 0 } as CSSProperties}>
+            <div>
+              <div className="srow__label">
+                ember CLI
+                {cli?.installed && !cli.needs_repair
+                  ? ` · Installed v${cli.installed_version ?? cli.bundled_version}`
+                  : cli?.needs_repair
+                    ? " · Needs repair"
+                    : ""}
+              </div>
+              <div className="srow__hint">
+                {cliBusy === "install"
+                  ? "Installing ember to your user PATH…"
+                  : cliBusy === "repair"
+                    ? "Repairing ember CLI and refreshing your user PATH…"
+                    : cliBusy === "remove"
+                      ? "Removing ember CLI and cleaning up your user PATH…"
+                      : cliError
+                        ? cliError
+                        : cliJustInstalled && cli?.installed
+                          ? `Installed v${cli.installed_version ?? cli.bundled_version}. Open a new terminal window to use \`ember\`.`
+                          : (cli?.detail ??
+                            "Install the `ember` command for coding agents and scripts (per-user, no admin rights).")}
+              </div>
+            </div>
+            <div className="srow__actions">
+              {!cli || (!cli.installed && !cli.needs_repair) ? (
+                <Button
+                  variant="primary"
+                  disabled={cliBusy !== null || (cli !== null && !cli.source_available)}
+                  onClick={() => void runCliInstall("install")}
+                >
+                  {cliBusy === "install" ? "Installing…" : "Install"}
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    variant={cli.needs_repair ? "primary" : "quiet"}
+                    disabled={cliBusy !== null || !cli.source_available}
+                    onClick={() => void runCliInstall("repair")}
+                  >
+                    {cliBusy === "repair" ? "Repairing…" : "Repair"}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    disabled={cliBusy !== null}
+                    onClick={() => void runCliRemove()}
+                  >
+                    {cliBusy === "remove" ? "Removing…" : "Remove"}
+                  </Button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
 
       <section className="section settings-updates" data-reveal>
         <h2 className="h2">Updates</h2>

@@ -19,3 +19,6 @@ playwright-report
 src-tauri/clippy-out.txt
 src-tauri/test-out.txt
 
+# Staged CLI binary built before bundling
+src-tauri/resources/ember-cli.exe
+

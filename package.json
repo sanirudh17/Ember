@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:cli": "node scripts/build-cli.mjs",
     "preview": "vite preview",
     "icon": "node scripts/gen-icon.mjs",
     "tauri": "tauri"

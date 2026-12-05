@@ -13,6 +13,7 @@ import { createMockBackend } from "./mock";
 import type {
   AgentId,
   ChangePreview,
+  CliInstallStatus,
   InstallResult,
   Settings,
   Snapshot,
@@ -97,4 +98,8 @@ export const api = {
   appVersion: () => call<string>("app_version"),
   checkUpdate: () => call<UpdateInfo | null>("check_update"),
   installUpdate: () => call<void>("install_update"),
+
+  cliStatus: () => call<CliInstallStatus>("cli_status"),
+  cliInstall: () => call<CliInstallStatus>("cli_install"),
+  cliRemove: () => call<CliInstallStatus>("cli_remove"),
 };

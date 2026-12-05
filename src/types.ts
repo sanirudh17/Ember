@@ -236,3 +236,17 @@ export interface UpdateProgress {
   downloaded: number;
   total: number | null;
 }
+
+/** Per-user `ember` CLI installation status from `cli_status` / `cli_install`. */
+export interface CliInstallStatus {
+  installed: boolean;
+  needs_repair: boolean;
+  binary_present: boolean;
+  in_path: boolean;
+  installed_version: string | null;
+  bundled_version: string;
+  install_path: string;
+  bin_dir: string;
+  source_available: boolean;
+  detail: string;
+}
