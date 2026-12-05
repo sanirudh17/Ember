@@ -11,12 +11,11 @@ import { api } from "../lib/api";
 import { useReady, useStore } from "../lib/store";
 import type { CliInstallStatus, SoundEvent, SoundPreset, Theme } from "../types";
 
-const PREVIEW_SEQUENCE: { event: SoundEvent; label: string; delayMs: number }[] = [
-  { event: "agent_start", label: "start cue", delayMs: 0 },
-  { event: "agent_finish", label: "finish cue", delayMs: 1100 },
-  { event: "pre_end_warning", label: "5-min warning cue", delayMs: 2200 },
+const PREVIEW_SEQUENCE: { event: SoundEvent; label: string }[] = [
+  { event: "agent_start", label: "start cue" },
+  { event: "agent_finish", label: "finish cue" },
+  { event: "pre_end_warning", label: "5-min warning cue" },
 ];
-const PREVIEW_FINISH_MS = 3300;
 
 const SOUND_PRESETS: { value: SoundPreset; label: string; hint: string }[] = [
   { value: "calm", label: "Calm", hint: "Warm felt piano — soft and unhurried." },
@@ -90,22 +89,32 @@ export function SettingsPage() {
   const [draftVolume, setDraftVolume] = useState<number | null>(null);
   const [previewCueLabel, setPreviewCueLabel] = useState<string | null>(null);
   const [previewingPreset, setPreviewingPreset] = useState<SoundPreset | null>(null);
-  const previewTimersRef = useRef<number[]>([]);
+  const previewWaitRef = useRef<{ timer: number; cancel: () => void } | null>(null);
   const previewRunIdRef = useRef(0);
   const presetDropdownRef = useRef<HTMLDivElement | null>(null);
   const effectiveVolume = draftVolume ?? settings.notifications.volume;
 
   const stopPreviewSequence = () => {
     previewRunIdRef.current += 1;
-    for (const id of previewTimersRef.current) {
-      window.clearTimeout(id);
+    if (previewWaitRef.current !== null) {
+      window.clearTimeout(previewWaitRef.current.timer);
+      previewWaitRef.current.cancel();
+      previewWaitRef.current = null;
     }
-    previewTimersRef.current = [];
     setPreviewCueLabel(null);
     setPreviewingPreset(null);
   };
 
-  const playPresetSequence = (preset: SoundPreset, vol: number) => {
+  const waitPreview = (ms: number) =>
+    new Promise<void>((resolve) => {
+      const timer = window.setTimeout(() => {
+        previewWaitRef.current = null;
+        resolve();
+      }, ms);
+      previewWaitRef.current = { timer, cancel: resolve };
+    });
+
+  const playPresetSequence = async (preset: SoundPreset, vol: number) => {
     if (previewingPreset === preset) {
       stopPreviewSequence();
       return;
@@ -114,36 +123,37 @@ export function SettingsPage() {
     const runId = previewRunIdRef.current;
     setPreviewingPreset(preset);
 
-    for (const step of PREVIEW_SEQUENCE) {
-      const fire = () => {
-        if (previewRunIdRef.current !== runId) return;
-        setPreviewCueLabel(`Playing ${step.label}…`);
-        void api.previewSoundPreset(preset, step.event, vol);
-      };
-      if (step.delayMs === 0) {
-        fire();
-      } else {
-        previewTimersRef.current.push(window.setTimeout(fire, step.delayMs));
+    for (let i = 0; i < PREVIEW_SEQUENCE.length; i += 1) {
+      if (previewRunIdRef.current !== runId) return;
+      const step = PREVIEW_SEQUENCE[i];
+      setPreviewCueLabel(`Playing ${step.label}…`);
+      let durationMs = 500;
+      try {
+        const playedMs = await api.previewSoundPreset(preset, step.event, vol);
+        if (typeof playedMs === "number" && Number.isFinite(playedMs) && playedMs > 0) {
+          durationMs = playedMs;
+        }
+      } catch {
+        // Ignore transient preview errors and fall back to default pacing.
       }
+      if (previewRunIdRef.current !== runId) return;
+      const gapMs = i < PREVIEW_SEQUENCE.length - 1 ? 450 : 250;
+      await waitPreview(durationMs + gapMs);
     }
 
-    previewTimersRef.current.push(
-      window.setTimeout(() => {
-        if (previewRunIdRef.current !== runId) return;
-        previewTimersRef.current = [];
-        setPreviewCueLabel(null);
-        setPreviewingPreset(null);
-      }, PREVIEW_FINISH_MS),
-    );
+    if (previewRunIdRef.current === runId) {
+      setPreviewCueLabel(null);
+      setPreviewingPreset(null);
+    }
   };
 
   useEffect(() => {
     return () => {
       previewRunIdRef.current += 1;
-      for (const id of previewTimersRef.current) {
-        window.clearTimeout(id);
+      if (previewWaitRef.current !== null) {
+        window.clearTimeout(previewWaitRef.current.timer);
+        previewWaitRef.current = null;
       }
-      previewTimersRef.current = [];
     };
   }, []);
 
@@ -392,7 +402,7 @@ export function SettingsPage() {
                       : `Preview ${activePreset.label} (plays start, finish, and warning cues)`
                   }
                   aria-label={`Preview ${activePreset.label}`}
-                  onClick={() => playPresetSequence(activePreset.value, effectiveVolume)}
+                  onClick={() => void playPresetSequence(activePreset.value, effectiveVolume)}
                 >
                   <Volume2 size={16} aria-hidden="true" />
                 </button>
@@ -458,7 +468,7 @@ export function SettingsPage() {
                             aria-label={`Preview ${preset.label}`}
                             onClick={(e) => {
                               e.stopPropagation();
-                              playPresetSequence(preset.value, effectiveVolume);
+                              void playPresetSequence(preset.value, effectiveVolume);
                             }}
                           >
                             <Volume2 size={13} aria-hidden="true" />

@@ -1574,8 +1574,9 @@ mod tests {
 
     fn engine() -> Engine {
         let mut e = Engine::new();
-        // Never let the real machine influence a test: no process detection,
-        // no leftover sessions, and agent info pre-filled.
+        // Never let the real machine influence a test: default settings, no
+        // process detection, no leftover sessions, and agent info pre-filled.
+        e.settings = Settings::default();
         e.process_detection = false;
         e.registry = Registry::new();
         e.alive.clear();

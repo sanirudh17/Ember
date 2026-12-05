@@ -217,25 +217,30 @@ pub fn test_chime(state: State<'_, Ember>, chime: Chime) -> Result<(), String> {
     Ok(())
 }
 
-/// Preview a sound preset from Settings using the current volume (or an
-/// explicit volume override while dragging the slider).
+/// Preview a sound preset event at either the saved volume or an explicit
+/// volume override (used while dragging the slider). Resolves once playback
+/// actually begins on the output device and returns the cue's duration in ms.
 #[tauri::command]
-pub fn preview_sound_preset(
+pub async fn preview_sound_preset(
     state: State<'_, Ember>,
     preset: crate::settings::SoundPreset,
     event: Option<crate::sound::SoundEvent>,
     volume: Option<f32>,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let vol = match volume {
         Some(v) if v.is_finite() => v.clamp(0.0, 1.0),
         _ => engine_of(&state)?.settings.notifications.volume,
     };
     if preset == crate::settings::SoundPreset::Silent {
-        return Ok(());
+        return Ok(0);
     }
     let ev = event.unwrap_or(crate::sound::SoundEvent::AgentStart);
-    sound::play_event(preset, ev, vol.max(0.05));
-    Ok(())
+    let duration_ms = tauri::async_runtime::spawn_blocking(move || {
+        sound::play_event_sync(preset, ev, vol.max(0.05))
+    })
+    .await
+    .map_err(|e| format!("audio preview task failed: {e}"))?;
+    Ok(duration_ms)
 }
 
 #[tauri::command]

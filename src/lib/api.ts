@@ -107,5 +107,5 @@ export const api = {
   cliRemove: () => call<CliInstallStatus>("cli_remove"),
 
   previewSoundPreset: (preset: SoundPreset, event?: SoundEvent, volume?: number) =>
-    call<void>("preview_sound_preset", { preset, event, volume }),
+    call<number>("preview_sound_preset", { preset, event, volume }),
 };

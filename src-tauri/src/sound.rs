@@ -55,6 +55,7 @@ enum AudioCmd {
         preset: SoundPreset,
         event: SoundEvent,
         volume: f32,
+        started: Option<Sender<u64>>,
     },
 }
 
@@ -124,7 +125,34 @@ pub fn play_event(preset: SoundPreset, event: SoundEvent, volume: f32) {
         preset,
         event,
         volume: gain,
+        started: None,
     });
+}
+
+/// Queue a preset event sound and block until the audio thread has opened the
+/// output stream and started playing it, returning the cue's duration in ms.
+/// Used by Settings preview so UI cue labels and multi-cue spacing stay locked
+/// to actual audio output even after a cold WASAPI stream open.
+pub fn play_event_sync(preset: SoundPreset, event: SoundEvent, volume: f32) -> u64 {
+    let gain = perceptual_gain(volume);
+    if preset == SoundPreset::Silent || gain <= 0.001 {
+        return 0;
+    }
+    let (ack_tx, ack_rx) = channel::<u64>();
+    if sender()
+        .send(AudioCmd::PlayEvent {
+            preset,
+            event,
+            volume: gain,
+            started: Some(ack_tx),
+        })
+        .is_err()
+    {
+        return 0;
+    }
+    ack_rx
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap_or(0)
 }
 
 /// Drop the WASAPI output stream after this much silence so `audiodg.exe`
@@ -152,15 +180,19 @@ fn audio_loop(rx: std::sync::mpsc::Receiver<AudioCmd>) {
             }
         };
 
-        let (mut data, gain) = match cmd {
-            AudioCmd::PlayChime { chime, volume } => (synth(chime), volume),
+        let (mut data, gain, started) = match cmd {
+            AudioCmd::PlayChime { chime, volume } => (synth(chime), volume, None),
             AudioCmd::PlayEvent {
                 preset,
                 event,
                 volume,
-            } => (synth_event(preset, event), volume),
+                started,
+            } => (synth_event(preset, event), volume, started),
         };
         if data.is_empty() || gain <= 0.001 {
+            if let Some(tx) = started {
+                let _ = tx.send(0);
+            }
             continue;
         }
 
@@ -172,14 +204,21 @@ fn audio_loop(rx: std::sync::mpsc::Receiver<AudioCmd>) {
                 }
                 Err(e) => {
                     eprintln!("ember: audio output unavailable ({e}); sounds disabled");
+                    if let Some(tx) = started {
+                        let _ = tx.send(0);
+                    }
                     continue;
                 }
             }
         }
         let Some(active_sink) = sink.as_ref() else {
+            if let Some(tx) = started {
+                let _ = tx.send(0);
+            }
             continue;
         };
 
+        let duration_ms = (data.len() as u64 * 1000) / u64::from(SR);
         scale_samples(&mut data, gain);
         let buffer = SamplesBuffer::new(
             NonZeroU16::new(1).unwrap(),
@@ -191,6 +230,9 @@ fn audio_loop(rx: std::sync::mpsc::Receiver<AudioCmd>) {
         player.append(buffer);
         // Let it ring out even if this handle is dropped.
         player.detach();
+        if let Some(tx) = started {
+            let _ = tx.send(duration_ms);
+        }
     }
 }
 
