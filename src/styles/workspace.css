@@ -258,11 +258,11 @@
   line-height: 1;
   text-box-trim: trim-both;
   text-box-edge: cap alphabetic;
-  transform: translateY(0.5px);
+  transform: translateY(-0.5px);
 }
 
 @supports not (text-box-trim: trim-both) {
-  .control-label { transform: translateY(-0.02em); }
+  .control-label { transform: translateY(-0.08em); }
 }
 
 .tb-update {
@@ -325,7 +325,7 @@
 }
 
 .seg__btn .control-label {
-  transform: translateY(1px);
+  transform: none;
 }
 
 .seg__btn:hover {
