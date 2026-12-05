@@ -707,8 +707,8 @@ mod tests {
         // Wait briefly for the server thread to create the pipe instance.
         let mut handle = INVALID_HANDLE_VALUE;
         for _ in 0..40 {
-            if unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), 100) }.as_bool() {
-                if let Ok(h) = unsafe {
+            if unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), 100) }.as_bool()
+                && let Ok(h) = unsafe {
                     CreateFileW(
                         PCWSTR(wide.as_ptr()),
                         (GENERIC_READ | GENERIC_WRITE).0,
@@ -718,10 +718,10 @@ mod tests {
                         FILE_ATTRIBUTE_NORMAL,
                         None,
                     )
-                } {
-                    handle = h;
-                    break;
                 }
+            {
+                handle = h;
+                break;
             }
             std::thread::sleep(Duration::from_millis(25));
         }
@@ -766,5 +766,110 @@ mod tests {
             std::thread::sleep(Duration::from_millis(25));
         }
         assert!(dropped, "connection-bound hold must drop when client disconnects");
+    }
+
+    #[test]
+    fn agent_hooks_and_cli_holds_coexist_on_same_engine() {
+        let engine = test_engine();
+        {
+            let mut e = engine.lock().unwrap();
+            e.settings.watching = true;
+        }
+        let acc = access(&engine);
+        let t0 = std::time::Instant::now();
+
+        // 1. Agent hook arrives via the hook protocol decoder.
+        let hook_frame = serde_json::to_string(&crate::agents::hookserver::HookWire {
+            v: PROTOCOL_VERSION,
+            token: "tok".into(),
+            agent: "claude-code".into(),
+            event: "working".into(),
+            payload: r#"{"session_id":"cli-coexist","cwd":"C:\\work\\ember"}"#.into(),
+            pid: None,
+            ts: 0,
+        })
+        .unwrap();
+        let hook_msg = crate::agents::hookserver::decode(&hook_frame, "tok")
+            .unwrap()
+            .unwrap();
+        {
+            let mut e = engine.lock().unwrap();
+            e.registry.on_hook(hook_msg, t0);
+            e.tick(t0);
+            let out = e.tick(t0 + Duration::from_secs(1));
+            assert!(out.snapshot.engaged);
+        }
+
+        // 2. CLI starts a command hold while the agent is working.
+        let start_req = serde_json::to_string(&CliRequestWire {
+            v: PROTOCOL_VERSION,
+            token: "tok".into(),
+            op: CliOp::HoldStart {
+                duration_secs: Some(1_800),
+                label: Some("cargo test".into()),
+                pid: None,
+                keep_open: false,
+            },
+        })
+        .unwrap();
+        let (resp, _) = process_line(&start_req, "tok", &acc);
+        assert!(resp.ok);
+        let hold_id = resp.hold.unwrap().id;
+
+        // 3. CLI status sees both Claude Code and the command hold.
+        let status_req = serde_json::to_string(&CliRequestWire {
+            v: PROTOCOL_VERSION,
+            token: "tok".into(),
+            op: CliOp::Status,
+        })
+        .unwrap();
+        let (st_resp, _) = process_line(&status_req, "tok", &acc);
+        let st = st_resp.status.unwrap();
+        assert!(st.engaged);
+        assert_eq!(st.agents_working, 1);
+        assert_eq!(st.working_agents[0].name, "Claude Code");
+        assert_eq!(st.command_holds.len(), 1);
+        assert_eq!(st.command_holds[0].label, "cargo test");
+
+        // 4. Agent finishes via hook -> PC stays awake for the command hold.
+        let end_hook = serde_json::to_string(&crate::agents::hookserver::HookWire {
+            v: PROTOCOL_VERSION,
+            token: "tok".into(),
+            agent: "claude-code".into(),
+            event: "end".into(),
+            payload: r#"{"session_id":"cli-coexist"}"#.into(),
+            pid: None,
+            ts: 0,
+        })
+        .unwrap();
+        let end_msg = crate::agents::hookserver::decode(&end_hook, "tok")
+            .unwrap()
+            .unwrap();
+        {
+            let mut e = engine.lock().unwrap();
+            e.registry.on_hook(end_msg, t0 + Duration::from_secs(2));
+            let out = e.tick(t0 + Duration::from_secs(2));
+            assert!(out.snapshot.engaged, "command hold must keep PC awake");
+            assert_eq!(out.snapshot.agents_working, 0);
+        }
+
+        // 5. CLI ends the command hold -> final release drops OS hold cleanly.
+        let end_req = serde_json::to_string(&CliRequestWire {
+            v: PROTOCOL_VERSION,
+            token: "tok".into(),
+            op: CliOp::HoldEnd {
+                id: Some(hold_id),
+                all: false,
+            },
+        })
+        .unwrap();
+        let (end_resp, _) = process_line(&end_req, "tok", &acc);
+        assert!(end_resp.ok);
+        {
+            let mut e = engine.lock().unwrap();
+            let out = e.tick(t0 + Duration::from_secs(3));
+            assert!(!out.snapshot.engaged);
+            assert!(!e.sleep_blocker().is_engaged());
+        }
     }
 }

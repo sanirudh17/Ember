@@ -36,6 +36,7 @@ The usual keep-awake tool is a toggle you forget: you turn it on and your laptop
 ## Contents
 
 - [Features](#features)
+- [Command Line (`ember` CLI)](#command-line-ember-cli)
 - [How It Works](#how-it-works)
 - [Supported Agents](#supported-agents)
 - [Settings Reference](#settings-reference)
@@ -67,15 +68,39 @@ The usual keep-awake tool is a toggle you forget: you turn it on and your laptop
 
 **Control and comfort**
 
-- **Manual hold.** Hold the PC awake on demand with presets (`30m`, `1h`, `2h`), a custom duration or `Until HH:MM` picker, or `Until released` — keeping the screen awake too so Modern Standby cannot cut off unattended runs.
-- **Keep the screen on, or hands off.** Optionally keep the display lit while holding for agents; otherwise your screen follows the Windows power plan while Modern Standby power requests keep the PC awake.
-- **Tray companion.** Launch at login, timed or indefinite pause from the tray (with in-window Resume), mutable toast and chime notifications, single instance, and window position reset.
+- **Three independent hold sources.** Coding agents (hooks), your manual hold (`30m`, `1h`, `2h`, custom / `Until HH:MM`, or `Until released`), and CLI command holds (`ember hold` / `ember run`) operate independently — Ember keeps the PC awake while any source is active and releases only when all finish.
+- **Quiet tray & clear notifications.** Launches silently into the system tray at login (`--background`), lists active hold sources in the tray menu and hover tooltip, tells agents and command holds apart in toasts, warns once 5 minutes before a timed hold ends, and coalesces the final release into one *"Everything finished. The PC can sleep again."* notification.
+- **Synthesised sound presets.** Pick from six code-synthesised presets (**Calm** default, **Smooth**, **Crystal**, **Minimal**, **Classic**, **Silent**) with per-preset Preview buttons, a volume slider, and separate **Sounds** and **Notifications** switches.
+- **Keep the screen on, or hands off.** Optionally keep the display lit while holding for agents or commands; manual holds always keep the display awake so Modern Standby cannot cut off unattended runs.
 - **Quiet surface.** Smoked-obsidian dark mode and studio light mode with warm amber accents, a unified Agents panel, and an Awake view that explains every engine decision.
 
 **Signed, local-first updates**
 
 - **Self-updating.** Ember checks GitHub once at launch and every few hours. A newer build appears as a small Update pill while it waits; Settings → Updates has the same check on demand, with plain-language status.
 - **Nothing runs unverified.** Every download is minisign-verified against a public key baked into the app before it is installed in place, and nothing installs without your click.
+
+---
+
+## Command Line (`ember` CLI)
+
+Install the standalone `ember` console CLI from **Settings → Command line** (copies `ember.exe` to `%LOCALAPPDATA%\Ember\bin` and adds it to your per-user PATH with no admin rights; refreshed automatically on app updates and cleaned up on uninstall).
+
+```powershell
+# Hold the PC awake while a single command runs (releases automatically on exit or crash)
+ember run --label "cargo test" -- cargo test --release
+
+# Manage detached command holds (default 2h, max 12h)
+$id = ember hold start --for 2h --label "npm run build" --pid 12345
+ember hold extend $id 30m
+ember hold end $id
+
+# Inspect live hold sources (human-readable or JSON)
+ember status --json
+```
+
+- **Exit codes:** `0` success (or child exit code for `ember run`), `1` operational error (e.g. Ember not running), `2` usage/argument error.
+- **Never steals focus:** The CLI never opens the Ember window. Pass `--start-app` to start Ember hidden in the system tray when it isn't already running. If Ember is not running during `ember run`, it prints one short warning and still runs your command.
+- **Teaching coding agents:** Drop [`docs/EMBER_CLI_SKILL.md`](docs/EMBER_CLI_SKILL.md) into your agent's skill folder or paste [`docs/AGENTS_SNIPPET.md`](docs/AGENTS_SNIPPET.md) into `AGENTS.md` / `CLAUDE.md`.
 
 ---
 
@@ -132,11 +157,13 @@ Install, repair or remove any agent's hook from the **Agents** tab. Every write 
 
 ## Settings Reference
 
-**General** — `Launch at login` · `Appearance` (System / Light / Dark) · `Notifications` (a toast and a chime when Ember takes hold and lets go).
+**General** — `Launch at login` (quiet tray start via `--background`) · `Appearance` (System / Light / Dark).
 
-**Power** — `Battery floor` (10 / 15 / 20 / 30 %) · `Closed-lid hold requires the charger` · `Keep the screen on`.
+**Notifications & sounds** — separate `Notifications` and `Sounds` switches · `Volume` slider · `Sound preset` picker (`Calm`, `Smooth`, `Crystal`, `Minimal`, `Classic`, `Silent`) with per-preset `Preview` buttons.
 
-**Always on** (applied without asking) — the battery floor, the Battery Saver release, the lid safety cap, and how the display behaves while holding.
+**Power & display** — `Battery floor` (10 / 15 / 20 / 30 %) · `Require charger for lid hold` · `Keep the screen on`.
+
+**Command line** — `Install`, `Repair`, and `Remove` for the per-user `ember` CLI on `PATH`.
 
 **Updates** — your version, a plain-language status line, and `Check now` / `Install vX.Y.Z`. Every download is signature-verified before it runs.
 
@@ -198,7 +225,7 @@ npm run tauri build
 **Run the test suite**
 
 ```bash
-cd src-tauri && cargo test                                # Rust unit + native power tests
+cd src-tauri && cargo test --workspace                    # Rust unit, CLI + native power tests
 cd src-tauri && cargo test --test native_lid -- --ignored # live lid-policy + watchdog test
 npx tsc --noEmit                                          # frontend typecheck
 ```
@@ -238,17 +265,22 @@ src/                     React + TypeScript frontend (Vite)
   components/            TopBar, CustomHoldDialog, CloseDialog, shared UI, agent icons
   lib/                   store, appearance, typed command bindings, formatting
 src-tauri/
+  cli/                   standalone console `ember` CLI crate (~408 KB release binary)
+  nsis/                  NSIS uninstaller hook (cleans up per-user CLI + PATH entry)
+  resources/             staged `ember-cli.exe` + bundled `EMBER_CLI_SKILL.md`
   src/
     agents/              the seven agents: registry, process scan, activity cache, harness reader, hook installers, hook pipe server
-    engine/              decisions, sessions, manual holds, DST-aware until resolver, snapshots
+    engine/              decisions, sessions, manual holds, command holds, DST-aware until resolver, snapshots
+    cliserver.rs         two-way local CLI pipe server (`\\.\pipe\ember-cli`) with connection-bound holds
+    cli_install.rs       per-user CLI installer, `HKCU\Environment\Path` manager, and post-update refresher
     power.rs  lid.rs     the hold: Modern Standby power requests and the lid-close override
     battery.rs           battery level, AC/DC, Battery Saver, and power-event re-assertion monitor
     watchdog.rs          detached lid-restore watchdog (survives Ember being killed)
     hookclient.rs        the ~300 ms `ember.exe hook …` client agents invoke
     tray.rs  sound.rs  log.rs  settings.rs  shell.rs  paths.rs
   icons/                 generated from app-icon.png
-docs/                    AGENT_INTEGRATIONS.md · AGENT_DETECTION_AUDIT.md · RELEASING.md
-scripts/                 build-release.ps1 · gen-icon.mjs
+docs/                    EMBER_CLI_SKILL.md · AGENTS_SNIPPET.md · AGENT_INTEGRATIONS.md · AGENT_DETECTION_AUDIT.md · RELEASING.md
+scripts/                 build-cli.mjs · build-release.ps1 · gen-icon.mjs
 ```
 
 ---
@@ -265,10 +297,12 @@ Everything Ember writes stays on your machine:
 └── ember.log           # rolling log — also what Settings → Recent activity shows
 
 %LOCALAPPDATA%\Ember\
+├── bin\ember.exe       # per-user CLI installed from Settings → Command line
+├── app-path            # current Ember.exe path for `ember --start-app`
 └── session-state.json  # lid state, written before it changes and reverted on start
 ```
 
-Hook writes arrive over the local named pipe `\\.\pipe\ember-hooks`, authenticated with the token above; non-local clients are rejected.
+Agent hook writes arrive over the one-way local named pipe `\\.\pipe\ember-hooks`, and `ember` CLI commands use the separate two-way local named pipe `\\.\pipe\ember-cli`. Both authenticate with `%APPDATA%\Ember\hook-token` and reject remote clients.
 
 ---
 

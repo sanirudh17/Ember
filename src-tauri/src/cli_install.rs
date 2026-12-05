@@ -53,12 +53,7 @@ pub fn locate_source_binary() -> Option<PathBuf> {
             .unwrap_or_default(),
     ];
 
-    for candidate in candidates {
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
+    candidates.into_iter().find(|candidate| candidate.is_file())
 }
 
 /// Compute the current installation status of the `ember` CLI.

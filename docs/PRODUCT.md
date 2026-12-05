@@ -27,7 +27,9 @@ Unlike generic keep-awake toggles, Ember pairs native Windows power requests (`S
 
 ## Capabilities and Constraints
 
-- **Three-screen navigation:** `Awake` (live hold status, manual hold controls, 4-metric device readout, automatic hold policies, and sessions), `Agents` (hook installation/repair with diff previews and live sessions), and `Settings` (General, Power & display, Updates, and collapsible Recent activity log).
+- **Three-screen navigation:** `Awake` (live hold status, manual hold controls, 4-metric device readout, automatic hold policies, and sessions), `Agents` (hook installation/repair with diff previews and live sessions), and `Settings` (General, Notifications & sounds with 6 synthesized presets and volume slider, Power & display, Command line installer for `ember`, Updates, and collapsible Recent activity log).
+- **Three independent hold sources:** Agent hooks, manual holds, and CLI command holds (`ember hold` / `ember run`) operate independently; Ember holds awake while any source is active and releases only when all finish.
+- **Quiet tray & clear alerts:** Starts hidden in the tray at login (`--background`), lists active hold sources in the tray menu and tooltip, distinguishes agent vs. command hold notifications, warns once 5 minutes before a timed hold ends, and coalesces final release into one toast.
 - **Safety invariants:** Battery Saver always takes priority; battery floor releases holds when unplugged below threshold; closed-lid overrides are capped and automatically restored; closing the window may keep Ember in the tray.
 - **Honest telemetry:** Status, hold durations, agent rows, battery state, and lid state always come from live backend snapshots—never fabricated activity.
 

@@ -2,6 +2,34 @@
 
 All notable changes to [Ember](https://github.com/sanirudh17/Ember) are documented here.
 
+## [Unreleased]
+
+### Command Holds and Standalone `ember` CLI
+
+- Added a third independent hold source (**command holds**) alongside agent hooks and the user's manual hold. Each command hold carries a unique ID (`ch_...`), a sanitized label, a mandatory expiry (default `2h`, max `12h`), and optional watched `--pid` liveness/birth-time tracking. Ending a command hold never cancels manual or agent holds, and battery floor, Battery Saver, lid cap, and Pause apply uniformly across all sources.
+- Built a lightweight standalone Windows console CLI crate (`src-tauri/cli`, ~408 KB release binary `ember-cli.exe`) so stdout/stderr, PowerShell synchronous waits, Ctrl+C, and exact exit codes (`0` success, `1` operational error, `2` usage error) work reliably even though release `Ember.exe` uses the GUI subsystem.
+- Implemented `ember hold start [--for 2h] [--label text] [--pid N]`, `ember hold extend [id] 30m`, `ember hold end [id | --all]`, `ember status [--json]`, `ember run [--label text] -- <command>`, and `--start-app` (launches Ember hidden in the system tray without opening the window).
+- Added a separate two-way token-authenticated local named pipe (`\\.\pipe\ember-cli`, `PIPE_REJECT_REMOTE_CLIENTS`) without modifying the one-way hook pipe (`\\.\pipe\ember-hooks`). `ember run` ties its hold to the open pipe connection so the hold drops immediately if the CLI exits or is killed.
+
+### CLI Installer, NSIS Cleanup, and Agent Instructions
+
+- Added a **Command line** section in Settings with Install, Repair, and Remove actions and live status feedback. Installing copies `ember-cli.exe` to `%LOCALAPPDATA%\Ember\bin\ember.exe` and adds it to the per-user `HKCU\Environment\Path` with zero admin rights.
+- Ember automatically refreshes the installed CLI copy on startup after in-place app updates, and the NSIS uninstaller hook (`src-tauri/nsis/hooks.nsh`) cleans up the per-user binary and PATH entry on uninstall.
+- Added a portable coding-agent instruction file (`docs/EMBER_CLI_SKILL.md`, also bundled in `src-tauri/resources/`) and a concise `AGENTS.md`/`CLAUDE.md` snippet (`docs/AGENTS_SNIPPET.md`).
+
+### Quiet Tray Start, Source-Specific Notifications, and Pre-End Warnings
+
+- Configured login autostart to pass `--background` (and upgraded existing Run entries on startup) so Ember launches quietly in the system tray at login with no window. Manual launches, tray clicks, and "Open Ember" still show and focus the window; CLI invocations never open the window.
+- Upgraded notifications to distinguish sources (`"<Agent> started working. Holding the PC awake."`, `"<Agent> finished."`, `"Command hold started: <label>, until <time>"`, `"Command hold ended."`) and coalesce the final release into a single `"Everything finished. The PC can sleep again."` toast instead of a flood of toasts.
+- Added a once-per-hold 5-minute pre-end warning for timed manual and command holds (skipped for short holds under 10 minutes, reset on extend).
+- Updated the system tray menu and hover tooltip to list active hold sources (agents, command holds, and manual holds).
+
+### Sound Presets and Audio Controls
+
+- Replaced the fixed chime and single mute switch with six synthesized sound presets in `sound.rs` (zero audio files): **Calm** (default — soft, low, slow fade), **Smooth**, **Crystal**, **Minimal**, **Classic**, and **Silent**.
+- Each preset defines distinct synthesized sounds for agent start, agent finish, command hold start, command hold end, pre-end warning, and low battery.
+- Added separate **Notifications** and **Sounds** switches, a volume slider, and per-preset **Preview** buttons in Settings while maintaining full backwards compatibility (including migrating legacy `notifications.mute: true` files).
+
 ## [v1.3.0] - 2026-11-21
 
 ### Power, Sleep, and Lid-Proof Reliability

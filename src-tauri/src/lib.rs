@@ -288,3 +288,17 @@ pub fn run() {
             }
         });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::is_background_launch;
+
+    #[test]
+    fn background_launch_flag_detection() {
+        let v = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!is_background_launch(&v(&["Ember.exe"])));
+        assert!(is_background_launch(&v(&["Ember.exe", "--background"])));
+        assert!(is_background_launch(&v(&["Ember.exe", "--silent"])));
+        assert!(!is_background_launch(&v(&["Ember.exe", "--other"])));
+    }
+}

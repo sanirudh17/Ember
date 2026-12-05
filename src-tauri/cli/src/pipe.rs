@@ -1,6 +1,6 @@
 //! Named-pipe client and `--start-app` launcher for the `ember` CLI.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -177,18 +177,16 @@ pub fn connect_or_start(start_app: bool) -> Result<(PipeConn, String), PipeError
 fn wait_for_ember(timeout: Duration) -> Result<(PipeConn, String), PipeError> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        if let Ok(conn) = connect(CLI_PIPE_NAME, Duration::from_millis(150)) {
-            if let Ok(token) = read_token() {
-                // Verify Ember's CLI server is ready via Ping, then open a fresh
-                // connection for the caller's actual command.
-                if let Ok(resp) = conn.request(CliOp::Ping, &token)
-                    && resp.ok
-                {
-                    drop(conn);
-                    if let Ok(ready_conn) = connect(CLI_PIPE_NAME, Duration::from_millis(500)) {
-                        return Ok((ready_conn, token));
-                    }
-                }
+        if let Ok(conn) = connect(CLI_PIPE_NAME, Duration::from_millis(150))
+            && let Ok(token) = read_token()
+            && let Ok(resp) = conn.request(CliOp::Ping, &token)
+            && resp.ok
+        {
+            // Verify Ember's CLI server is ready via Ping, then open a fresh
+            // connection for the caller's actual command.
+            drop(conn);
+            if let Ok(ready_conn) = connect(CLI_PIPE_NAME, Duration::from_millis(500)) {
+                return Ok((ready_conn, token));
             }
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -225,19 +223,19 @@ fn find_ember_exe() -> Option<PathBuf> {
     }
 
     // 2. Sibling or parent of `ember-cli.exe` / `ember.exe`.
-    if let Ok(me) = std::env::current_exe() {
-        if let Some(dir) = me.parent() {
-            for candidate in [
-                dir.join("Ember.exe"),
-                dir.parent().map(|p| p.join("Ember.exe")).unwrap_or_default(),
-                dir.parent()
-                    .and_then(|p| p.parent())
-                    .map(|p| p.join("Ember.exe"))
-                    .unwrap_or_default(),
-            ] {
-                if candidate.is_file() && !same_path(&candidate, &me) {
-                    return Some(candidate);
-                }
+    if let Ok(me) = std::env::current_exe()
+        && let Some(dir) = me.parent()
+    {
+        for candidate in [
+            dir.join("Ember.exe"),
+            dir.parent().map(|p| p.join("Ember.exe")).unwrap_or_default(),
+            dir.parent()
+                .and_then(|p| p.parent())
+                .map(|p| p.join("Ember.exe"))
+                .unwrap_or_default(),
+        ] {
+            if candidate.is_file() && !same_path(&candidate, &me) {
+                return Some(candidate);
             }
         }
     }
@@ -257,6 +255,6 @@ fn find_ember_exe() -> Option<PathBuf> {
     None
 }
 
-fn same_path(a: &PathBuf, b: &PathBuf) -> bool {
+fn same_path(a: &Path, b: &Path) -> bool {
     a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
 }
