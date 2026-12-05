@@ -12,9 +12,9 @@ import { useReady, useStore } from "../lib/store";
 import type { CliInstallStatus, SoundEvent, SoundPreset, Theme } from "../types";
 
 const PREVIEW_CYCLE: { event: SoundEvent; label: string }[] = [
-  { event: "agent_start", label: "agent start" },
-  { event: "command_start", label: "command hold start" },
-  { event: "agent_finish", label: "all finished" },
+  { event: "agent_start", label: "Start cue" },
+  { event: "agent_finish", label: "Finish cue" },
+  { event: "pre_end_warning", label: "5-min warning cue" },
 ];
 
 const SOUND_PRESETS: { value: SoundPreset; label: string; hint: string }[] = [
@@ -87,6 +87,8 @@ export function SettingsPage() {
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
   const [presetMenuUp, setPresetMenuUp] = useState(false);
   const [draftVolume, setDraftVolume] = useState<number | null>(null);
+  const [previewCueLabel, setPreviewCueLabel] = useState<string | null>(null);
+  const previewTimerRef = useRef<number | null>(null);
   const previewStepRef = useRef<{ preset: SoundPreset; index: number }>({
     preset: settings.notifications.sound_preset,
     index: 0,
@@ -99,8 +101,24 @@ export function SettingsPage() {
     const idx = cur.preset === preset ? cur.index % PREVIEW_CYCLE.length : 0;
     const cue = PREVIEW_CYCLE[idx];
     previewStepRef.current = { preset, index: (idx + 1) % PREVIEW_CYCLE.length };
+    setPreviewCueLabel(`Playing ${cue.label.toLowerCase()}…`);
+    if (previewTimerRef.current !== null) {
+      window.clearTimeout(previewTimerRef.current);
+    }
+    previewTimerRef.current = window.setTimeout(() => {
+      setPreviewCueLabel(null);
+      previewTimerRef.current = null;
+    }, 1500);
     void api.previewSoundPreset(preset, cue.event, vol);
   };
+
+  useEffect(() => {
+    return () => {
+      if (previewTimerRef.current !== null) {
+        window.clearTimeout(previewTimerRef.current);
+      }
+    };
+  }, []);
 
   const commitVolume = (vol: number, preview: boolean) => {
     setDraftVolume(null);
@@ -331,7 +349,7 @@ export function SettingsPage() {
           <div className="srow" data-rise style={{ "--i": 2 } as CSSProperties}>
             <div>
               <div className="srow__label">Sound preset</div>
-              <div className="srow__hint">{activePreset.hint}</div>
+              <div className="srow__hint">{previewCueLabel ?? activePreset.hint}</div>
             </div>
             <div className="preset-controls" ref={presetDropdownRef}>
               {activePreset.value !== "silent" && (
@@ -339,7 +357,7 @@ export function SettingsPage() {
                   type="button"
                   className="preset-preview-btn"
                   disabled={!settings.notifications.sounds_enabled}
-                  title={`Preview ${activePreset.label} (click again to hear start, command, and finish cues)`}
+                  title={`Preview ${activePreset.label} (click again to hear start, finish, and 5-min warning cues)`}
                   aria-label={`Preview ${activePreset.label}`}
                   onClick={() => previewNextCue(activePreset.value, effectiveVolume)}
                 >
@@ -398,7 +416,7 @@ export function SettingsPage() {
                           <button
                             type="button"
                             className="preset-option__preview"
-                            title={`Preview ${preset.label} (cycles start, command, and finish cues)`}
+                            title={`Preview ${preset.label} (cycles start, finish, and 5-min warning cues)`}
                             aria-label={`Preview ${preset.label}`}
                             onClick={(e) => {
                               e.stopPropagation();

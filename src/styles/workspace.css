@@ -206,14 +206,15 @@
   --glass-edge: #272523;
   --border-strong: #3b3835;
   --accent-ink: #1a1208;
-  --card-rim: none;
-  --panel-surface: linear-gradient(180deg, #151413 0%, #121110 100%);
-  --panel-depth: 0 1px 2px rgba(0, 0, 0, 0.48), 0 8px 20px rgba(0, 0, 0, 0.28);
+  --card-rim: inset 0 0 0 1px rgba(255, 252, 248, 0.035);
+  --panel-surface: linear-gradient(180deg, #171614 0%, #100f0e 100%);
+  --btn-surface: linear-gradient(180deg, #1a1917 0%, #131211 100%);
+  --panel-depth: inset 0 0 0 1px rgba(255, 250, 244, 0.03), inset 0 -1px 0 rgba(0, 0, 0, 0.48), 0 2px 4px rgba(0, 0, 0, 0.60), 0 10px 26px rgba(0, 0, 0, 0.42);
   --shell-border: #35322f;
-  --well-depth: 0 10px 28px rgba(0, 0, 0, 0.56);
+  --well-depth: inset 0 0 0 1px rgba(255, 250, 244, 0.035), inset 0 -1px 0 rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(0, 0, 0, 0.58), 0 12px 30px rgba(0, 0, 0, 0.62);
   --frame-rim: none;
-  --btn-depth: 0 1px 2px rgba(0, 0, 0, 0.36);
-  --seg-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.50), 0 0 0 1px rgba(255, 252, 248, 0.05);
+  --btn-depth: inset 0 0 0 1px rgba(255, 250, 244, 0.03), inset 0 -1px 0 rgba(0, 0, 0, 0.42), 0 2px 4px rgba(0, 0, 0, 0.48);
+  --seg-thumb-shadow: inset 0 0 0 1px rgba(255, 252, 248, 0.045), inset 0 -1px 0 rgba(0, 0, 0, 0.42), 0 2px 5px rgba(0, 0, 0, 0.58);
   --page-glow: rgba(255, 248, 240, 0.028);
 }
 
@@ -229,14 +230,15 @@
   --glass-strong: #ffffff;
   --glass-edge: #cdd4de;
   --border-strong: #aab4c4;
-  --card-rim: none;
-  --panel-surface: linear-gradient(180deg, #f4f6fa 0%, #f0f3f7 100%);
-  --panel-depth: 0 1px 2px rgba(15, 18, 23, 0.04), 0 4px 12px rgba(15, 18, 23, 0.03);
+  --card-rim: inset 0 0 0 1px rgba(255, 255, 255, 0.65);
+  --panel-surface: linear-gradient(180deg, #f6f8fb 0%, #eef1f6 100%);
+  --btn-surface: linear-gradient(180deg, #f9fafc 0%, #eff2f6 100%);
+  --panel-depth: inset 0 0 0 1px rgba(255, 255, 255, 0.7), inset 0 -1px 0 rgba(15, 18, 23, 0.04), 0 1px 3px rgba(15, 18, 23, 0.06), 0 6px 16px rgba(15, 18, 23, 0.05);
   --shell-border: #c6ceda;
-  --well-depth: 0 1px 2px rgba(15, 18, 23, 0.05), 0 6px 18px rgba(15, 18, 23, 0.06);
+  --well-depth: inset 0 0 0 1px rgba(255, 255, 255, 0.7), inset 0 -1px 0 rgba(15, 18, 23, 0.04), 0 2px 6px rgba(15, 18, 23, 0.07), 0 8px 22px rgba(15, 18, 23, 0.06);
   --frame-rim: none;
-  --btn-depth: 0 1px 2px rgba(15, 18, 23, 0.05);
-  --seg-thumb-shadow: 0 1px 3px rgba(15, 18, 23, 0.11), 0 0 0 1px rgba(15, 18, 23, 0.06);
+  --btn-depth: inset 0 0 0 1px rgba(255, 255, 255, 0.72), inset 0 -1px 0 rgba(15, 18, 23, 0.05), 0 1px 3px rgba(15, 18, 23, 0.08);
+  --seg-thumb-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.72), inset 0 -1px 0 rgba(15, 18, 23, 0.05), 0 1px 4px rgba(15, 18, 23, 0.13), 0 0 0 1px rgba(15, 18, 23, 0.06);
   --page-glow: rgba(15, 18, 23, 0.015);
 }
 
@@ -679,11 +681,13 @@
 }
 
 .btn--quiet {
+  background: var(--btn-surface);
   box-shadow: var(--btn-depth);
   transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease, box-shadow 130ms ease, transform 90ms ease;
 }
 
 .btn--quiet:hover:not(:disabled) {
+  background: var(--hover);
   border-color: var(--border-strong);
 }
 
@@ -692,7 +696,7 @@
 }
 
 .btn--primary {
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.30);
+  box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.24), 0 2px 5px rgba(0, 0, 0, 0.38);
 }
 
 .switch {
@@ -908,7 +912,7 @@
   height: 32px;
   padding: 0 11px 0 12px;
   border-radius: 6px;
-  background: var(--surface);
+  background: var(--btn-surface);
   border: 1px solid var(--glass-edge);
   box-shadow: var(--btn-depth);
   color: var(--ink);
@@ -1087,7 +1091,7 @@
   display: grid;
   place-items: center;
   border-radius: 6px;
-  background: var(--surface);
+  background: var(--btn-surface);
   border: 1px solid var(--glass-edge);
   box-shadow: var(--btn-depth);
   color: var(--muted);

@@ -166,7 +166,10 @@ fn audio_loop(rx: std::sync::mpsc::Receiver<AudioCmd>) {
 
         if sink.is_none() {
             match DeviceSinkBuilder::open_default_sink() {
-                Ok(s) => sink = Some(s),
+                Ok(mut s) => {
+                    s.log_on_drop(false);
+                    sink = Some(s);
+                }
                 Err(e) => {
                     eprintln!("ember: audio output unavailable ({e}); sounds disabled");
                     continue;
