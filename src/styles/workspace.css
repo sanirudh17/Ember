@@ -258,11 +258,10 @@
   line-height: 1;
   text-box-trim: trim-both;
   text-box-edge: cap alphabetic;
-  transform: translateY(-0.5px);
 }
 
 @supports not (text-box-trim: trim-both) {
-  .control-label { transform: translateY(-0.08em); }
+  .control-label { transform: translateY(-0.04em); }
 }
 
 .tb-update {
@@ -328,20 +327,13 @@
   transform: none;
 }
 
-/* Per-element optical vertical alignment overrides (keep Home hold buttons and Theme selector untouched). */
+/* Per-element optical vertical alignment overrides (only where font/icon metrics need adjustment). */
 .srow--battery-floor .seg__btn .control-label {
-  transform: translateY(0.25px);
+  transform: translateY(0.6px);
 }
 
-.agent-status-pill .control-label {
-  transform: translateY(0.5px);
-}
-
-.agent-row__action .btn .control-label,
-.settings-updates .btn .control-label,
-.srow__actions .btn .control-label,
-.dialog__actions .btn .control-label {
-  transform: translateY(0.75px);
+.sidebar .navlink .control-label {
+  transform: translateY(1px);
 }
 
 .seg__btn:hover {
