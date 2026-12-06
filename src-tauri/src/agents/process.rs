@@ -559,14 +559,10 @@ pub fn is_background_daemon(exe_name: &str, cmd_tokens: &[String]) -> bool {
         || (RUNTIME_HOSTS.contains(&exe_name)
             && runtime_entrypoint(exe_name, cmd_tokens)
                 .is_some_and(|e| e.contains("opencode")));
-    if is_opencode
+    is_opencode
         && args
             .iter()
             .any(|a| matches!(*a, "serve" | "--service"))
-    {
-        return true;
-    }
-    false
 }
 
 /// Hook-capable agents need turn evidence. Typing, indexing and startup CPU
