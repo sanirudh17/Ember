@@ -538,7 +538,7 @@ export function SettingsPage() {
       <section className="section wide settings-group">
         <h2 className="h2">Power &amp; display</h2>
         <div className="rows">
-          <div className="srow" data-rise style={{ "--i": 3 } as CSSProperties}>
+          <div className="srow srow--battery-floor" data-rise style={{ "--i": 3 } as CSSProperties}>
             <div>
               <div className="srow__label">Battery floor</div>
               <div className="srow__hint">

@@ -328,6 +328,22 @@
   transform: none;
 }
 
+/* Per-element optical vertical alignment overrides (keep Home hold buttons and Theme selector untouched). */
+.srow--battery-floor .seg__btn .control-label {
+  transform: translateY(0.25px);
+}
+
+.agent-status-pill .control-label {
+  transform: translateY(0.5px);
+}
+
+.agent-row__action .btn .control-label,
+.settings-updates .btn .control-label,
+.srow__actions .btn .control-label,
+.dialog__actions .btn .control-label {
+  transform: translateY(0.75px);
+}
+
 .seg__btn:hover {
   background: transparent;
   color: var(--ink);
