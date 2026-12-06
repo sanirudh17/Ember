@@ -29,7 +29,7 @@ Ember is a keep-awake companion for Windows aimed at people who leave long agent
 
 The usual keep-awake tool is a toggle you forget: you turn it on and your laptop never sleeps again, or you forget it and a multi-hour agent run gets suspended halfway. Ember replaces the toggle with detection. Busy machines stay awake, quiet machines sleep like normal, and you never think about it.
 
-> **New here?** Install `Ember_1.4.0_x64-setup.exe` from [Releases](https://github.com/sanirudh17/Ember/releases/latest) and run it. Ember lives in the tray and updates itself from then on.
+> **New here?** Install `Ember_1.4.1_x64-setup.exe` from [Releases](https://github.com/sanirudh17/Ember/releases/latest) and run it. Ember lives in the tray and updates itself from then on.
 
 ---
 
@@ -179,7 +179,7 @@ Download the latest installer from the [**Releases**](https://github.com/sanirud
 
 | Installer | Notes |
 | --- | --- |
-| **`Ember_1.4.0_x64-setup.exe`** | NSIS installer — single executable, no extra dependencies. Recommended. |
+| **`Ember_1.4.1_x64-setup.exe`** | NSIS installer — single executable, no extra dependencies. Recommended. |
 
 The installer is currently unsigned, so Windows SmartScreen may show *"Windows protected your PC"* → **More info → Run anyway**.
 
@@ -221,7 +221,7 @@ npm run tauri dev
 
 ```bash
 npm run tauri build
-# → src-tauri/target/release/bundle/nsis/Ember_1.4.0_x64-setup.exe
+# → src-tauri/target/release/bundle/nsis/Ember_1.4.1_x64-setup.exe
 ```
 
 **Run the test suite**
@@ -238,7 +238,7 @@ Releases are built and signed with the updater key; the workflow drafts the GitH
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1   # local signed release build
-git tag v1.4.0 && git push origin v1.4.0                              # CI builds, signs, and drafts the release
+git tag v1.4.1 && git push origin v1.4.1                              # CI builds, signs, and drafts the release
 ```
 
 ---

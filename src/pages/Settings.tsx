@@ -79,6 +79,7 @@ export function SettingsPage() {
     installUpdate,
   } = useStore();
   const [log, setLog] = useState<LogLine[]>([]);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [version, setVersion] = useState<string | null>(null);
   const [cli, setCli] = useState<CliInstallStatus | null>(null);
   const [cliBusy, setCliBusy] = useState<"install" | "repair" | "remove" | null>(null);
@@ -152,6 +153,7 @@ export function SettingsPage() {
       previewRunIdRef.current += 1;
       if (previewWaitRef.current !== null) {
         window.clearTimeout(previewWaitRef.current.timer);
+        previewWaitRef.current.cancel();
         previewWaitRef.current = null;
       }
     };
@@ -263,8 +265,10 @@ export function SettingsPage() {
   };
 
   useEffect(() => {
+    if (!diagnosticsOpen) return;
     let alive = true;
     const pull = () => {
+      if (document.hidden) return;
       api
         .getRecentLog()
         .then((text) => {
@@ -275,12 +279,12 @@ export function SettingsPage() {
         });
     };
     pull();
-    const timer = setInterval(pull, 5000);
+    const timer = window.setInterval(pull, 5000);
     return () => {
       alive = false;
-      clearInterval(timer);
+      window.clearInterval(timer);
     };
-  }, []);
+  }, [diagnosticsOpen]);
 
   useEffect(() => {
     void api
@@ -677,7 +681,10 @@ export function SettingsPage() {
         </div>
       </section>
 
-      <details className="section diagnostics">
+      <details
+        className="section diagnostics"
+        onToggle={(e) => setDiagnosticsOpen(e.currentTarget.open)}
+      >
         <summary>Recent activity</summary>
         <p className="meta">The last decisions from the engine, oldest first.</p>
         {log.length > 0 ? (

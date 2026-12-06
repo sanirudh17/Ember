@@ -32,6 +32,10 @@ struct TrayMenu {
     resume: MenuItem<tauri::Wry>,
     /// Last paused state pushed to the OS; menu edits are only sent on change.
     last_paused: Option<bool>,
+    /// Last status line pushed to the OS; avoids querying Win32 menu info every tick.
+    last_status: String,
+    /// Last active-sources line pushed to the OS.
+    last_sources: String,
     /// Last tooltip pushed to the OS; only updated on change.
     last_tooltip: String,
 }
@@ -129,6 +133,8 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
         pause60,
         resume,
         last_paused: None,
+        last_status: String::new(),
+        last_sources: String::new(),
         last_tooltip: String::new(),
     });
     Ok(())
@@ -173,13 +179,15 @@ pub fn refresh(_app: &AppHandle, snapshot: &Snapshot) {
     let text = status_text(snapshot);
     // Menu edits cross a thread boundary to the OS shell, so only touch the
     // status line when it actually changed.
-    if menu.status.text().ok().as_deref() != Some(text.as_str()) {
+    if menu.last_status != text {
         let _ = menu.status.set_text(&text);
+        menu.last_status = text;
     }
 
     let detail = sources_text(snapshot);
-    if menu.sources.text().ok().as_deref() != Some(detail.as_str()) {
+    if menu.last_sources != detail {
         let _ = menu.sources.set_text(&detail);
+        menu.last_sources = detail;
     }
 
     let tooltip = tooltip_text(snapshot);

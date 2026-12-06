@@ -1,6 +1,6 @@
 [package]
 name = "ember-cli"
-version = "1.4.0"
+version = "1.4.1"
 edition = "2024"
 description = "Console CLI for Ember keep-awake holds."
 

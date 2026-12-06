@@ -2,6 +2,43 @@
 
 All notable changes to [Ember](https://github.com/sanirudh17/Ember) are documented here.
 
+## [v1.4.1] - 2026-12-06
+
+### Background Efficiency and Idle Resource Reduction
+
+- Switched the Windows WASAPI audio sink (`src-tauri/src/sound.rs`) to open lazily on demand and close cleanly after 10 seconds of silence (with `DeviceSink::log_on_drop(false)` to eliminate stderr drop noise), keeping `audiodg.exe` idle on battery and picking up headphone or Bluetooth output-device switches automatically on the next sound.
+- Added lossless SQLite `DbStamp` idle skipping (`pid`, `birth`, `statev2.sqlite` and `-wal` mtime/size with a 2-second NTFS WAL safety re-check) in `src-tauri/src/agents/harness.rs` to avoid re-opening unchanged harness databases every tick when all sessions are idle.
+- Skipped `state-changed` WebView2 IPC emissions, `set_title`, and `set_overlay_icon` calls in `src-tauri/src/shell.rs` while the main window is hidden in the system tray, flushing a fresh snapshot, title, and overlay icon immediately when the window is revealed.
+- Cached the last tray status and active-sources strings in `src-tauri/src/tray.rs` to eliminate repeated Win32 `GetMenuItemInfoW` lookups on every 250 ms tick.
+- Gated the 5-second Recent activity log polling in `src/pages/Settings.tsx` so log files are only read while the Diagnostics section is expanded and the window is visible, avoiding background WebView2 wakeups while hidden in the tray.
+- Replaced the oversized 1.14 MB bundled `src/assets/ember.png` sidebar/titlebar icon with a crisp 6.3 KB 64x64 PNG to cut frontend asset weight and decode memory.
+
+### Standalone `ember` CLI Additions
+
+- Added `ember pause [duration]` (indefinite or timed, e.g. `ember pause 30m`) and `ember resume` commands to the standalone CLI and local named-pipe protocol (`\\.\pipe\ember-cli`), supporting `--json` and `--start-app`.
+- Added `--display` flag to `ember hold start` and `ember run` so individual command holds can request `PowerRequestDisplayRequired` without changing the global **Keep the screen on** setting.
+- Updated `docs/EMBER_CLI_SKILL.md` and `src-tauri/resources/EMBER_CLI_SKILL.md` with the new commands and flags.
+
+### Sound Preset Preview and Audio Sync
+
+- Updated the Settings sound preset preview speaker button (both next to the dropdown and inside the preset list) to play the full cue sequence in one click (**Start cue**, **Finish cue**, and **5-min warning cue**), highlighting the active speaker icon while playing and allowing one-click stop or instant switching between presets.
+- Synced preview playback timing to the backend via `sound::play_event_sync` and async `preview_sound_preset` returning each cue's exact duration in milliseconds once the output stream is open and playing, preventing subtitle/audio drift after cold WASAPI stream wakes and cleanly cancelling pending waits on preset change, mute, volume drag, or unmount.
+
+### Visual Polish and Typography Alignment
+
+- Restored balanced 3D tactile depth across the workspace shell, summary and toolbar cards, Agents panel, buttons, segmented tracks and thumbs, sidebar indicator, switches, volume slider, dropdowns, and dialog inputs using symmetrical all-around shadows and uniform 4-sided inner bevels, removing both protruding top-edge highlights and directional bottom-edge lips in dark and light themes.
+- Centered the Sound preset dropdown trigger text, removed universal vertical text offsets on `.control-label` so button and status-pill labels sit cleanly centered across Awake, Agents, Settings, and confirmation dialogs, and applied targeted per-element alignment for the Battery floor segmented control and sidebar navigation labels.
+
+### CI and Test Reliability
+
+- Added `.github/workflows/ci.yml` to run frontend typechecking/builds, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` on `main` pushes and pull requests, and upgraded `.github/workflows/release.yml` to `actions/checkout@v7` and `actions/setup-node@v7`.
+- Isolated `Settings::default()` inside the Rust engine test helper (`src-tauri/src/engine/mod.rs`) so battery-floor unit tests remain hermetic regardless of the developer's live `settings.json`.
+
+### Verification
+
+- Verified 268 automated Rust workspace tests (258 core library tests, 9 `ember-cli` unit tests, and the real Windows Power Request API integration test), `cargo clippy --workspace --all-targets -- -D warnings` with zero warnings, and TypeScript/Vite production builds.
+- Verified live end-to-end CLI execution against the installed PATH binary covering `ember pause`, `ember resume`, `--display`, auto-refresh on startup, PID auto-expiry, and `ember run` exit-code pass-through.
+
 ## [v1.4.0] - 2026-12-05
 
 ### Command Holds and Standalone `ember` CLI
